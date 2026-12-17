@@ -2,11 +2,17 @@ import React, { useEffect, useState } from 'react';
 import {
   Database,
   Download,
+  Edit3,
+  ExternalLink,
   Globe,
   Handshake,
+  ImagePlus,
   Layers,
+  MapPin,
+  Sliders,
   Trash2,
   UserCog,
+  X,
 } from 'lucide-react';
 import {
   GENERATED_ASSETS,
@@ -16,8 +22,10 @@ import {
   getDepartmentPreset,
   type CmsContent,
   type CommunityRequest,
+  type FieldServiceRecord,
   type MasterItem,
   type MoveProgram,
+  type PortalConfig,
   type UserProfile,
 } from '../types/move';
 import {
@@ -26,19 +34,30 @@ import {
   createCommunityRequest,
   createMasterItem,
   createProgram,
+  deleteCmsContent,
   deleteMasterItem,
   submitPartnerFeedback,
   toggleCmsPublished,
+  updateCmsContent,
   updateCommunityRequestStatus,
   updateOwnProfile,
 } from '../lib/moveService';
+import { compressPhotoFileToDataUrl } from '../data/portalDefaults';
 import { exportRowsToCsv } from '../lib/pdfExport';
 import { getRolePermissions, type OperationsSubTabId } from '../lib/rbac';
+import { PortalControlPanel } from './PortalControlPanel';
+import {
+  FieldServiceRecordsPanel,
+  type FieldServicePrefill,
+} from './FieldServiceRecordsPanel';
+import { MoveImage } from './MoveImage';
 
 interface OperationsAndCmsViewProps {
   profile: UserProfile;
   effectiveRole: UserRole;
   initialSubTab?: OperationsSubTabId;
+  portalConfig: PortalConfig;
+  serviceRecords: FieldServiceRecord[];
   masterItems: MasterItem[];
   programs: MoveProgram[];
   cmsContents: CmsContent[];
@@ -46,6 +65,7 @@ interface OperationsAndCmsViewProps {
   users: UserProfile[];
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
+  onOpenPublicPortal: () => void;
 }
 
 const REQUEST_STATUS_LABEL: Record<CommunityRequest['status'], string> = {
@@ -59,7 +79,9 @@ const REQUEST_STATUS_LABEL: Record<CommunityRequest['status'], string> = {
 export function OperationsAndCmsView({
   profile,
   effectiveRole,
-  initialSubTab = 'partner',
+  initialSubTab,
+  portalConfig,
+  serviceRecords,
   masterItems,
   programs,
   cmsContents,
@@ -67,6 +89,7 @@ export function OperationsAndCmsView({
   users,
   onRefresh,
   onNotify,
+  onOpenPublicPortal,
 }: OperationsAndCmsViewProps) {
   const perms = getRolePermissions(effectiveRole);
   const isAdmin = perms.canManageMasterData;
@@ -74,7 +97,7 @@ export function OperationsAndCmsView({
   const isStaff = perms.canReviewPartnerRequests;
 
   const [subTab, setSubTab] = useState<OperationsSubTabId>(
-    perms.allowedOperationsTabs.includes(initialSubTab)
+    initialSubTab && perms.allowedOperationsTabs.includes(initialSubTab)
       ? initialSubTab
       : perms.allowedOperationsTabs[0]
   );
@@ -85,6 +108,7 @@ export function OperationsAndCmsView({
     }
   }, [effectiveRole, subTab, perms.allowedOperationsTabs]);
   const [saving, setSaving] = useState(false);
+  const [fieldPrefill, setFieldPrefill] = useState<FieldServicePrefill | null>(null);
 
   // Community Partner request state
   const [reqPartner, setReqPartner] = useState('');
@@ -106,13 +130,16 @@ export function OperationsAndCmsView({
   const [pObjective, setPObjective] = useState('');
   const [pIndicator, setPIndicator] = useState('');
 
-  // CMS form state
+  // CMS form state (Create + Edit + Photo Upload)
+  const [editingCmsId, setEditingCmsId] = useState<string | null>(null);
   const [cType, setCType] = useState<CmsContent['contentType']>('news');
   const [cTitle, setCTitle] = useState('');
   const [cCategory, setCCategory] = useState('Berita Sekolah');
   const [cExcerpt, setCExcerpt] = useState('');
   const [cBody, setCBody] = useState('');
   const [cImage, setCImage] = useState<string>(GENERATED_ASSETS.hero);
+  const [cPublished, setCPublished] = useState(true);
+  const [uploadingCmsPhoto, setUploadingCmsPhoto] = useState(false);
 
   // Master Data form state
   const [mType, setMType] = useState<MasterItem['entityType']>('department');
@@ -179,12 +206,37 @@ export function OperationsAndCmsView({
     }
   };
 
+  const resetCmsForm = () => {
+    setEditingCmsId(null);
+    setCType('news');
+    setCTitle('');
+    setCCategory('Berita Sekolah');
+    setCExcerpt('');
+    setCBody('');
+    setCImage(GENERATED_ASSETS.hero);
+    setCPublished(true);
+  };
+
+  const handleUploadCmsImage = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingCmsPhoto(true);
+    try {
+      const dataUrl = await compressPhotoFileToDataUrl(file, 880);
+      setCImage(dataUrl);
+      onNotify('Foto CMS berhasil diunggah.');
+    } catch {
+      onNotify('Gagal memproses foto CMS.');
+    } finally {
+      setUploadingCmsPhoto(false);
+    }
+  };
+
   const handleSubmitCms = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cTitle.trim() || !cExcerpt.trim()) return;
     setSaving(true);
     try {
-      await createCmsContent(profile, {
+      const payload = {
         contentType: cType,
         title: cTitle,
         excerpt: cExcerpt,
@@ -193,14 +245,18 @@ export function OperationsAndCmsView({
         imageUrl: cImage,
         authorName: profile.displayName,
         eventDate: new Date().toISOString().slice(0, 10),
-        published: true,
+        published: cPublished,
         featured: true,
-      });
-      setCTitle('');
-      setCExcerpt('');
-      setCBody('');
+      };
+      if (editingCmsId) {
+        await updateCmsContent(profile, editingCmsId, payload);
+        onNotify(`Konten CMS "${cTitle}" berhasil diperbarui di Website Publik MOVE.`);
+      } else {
+        await createCmsContent(profile, payload);
+        onNotify('Konten CMS berhasil dipublikasikan ke Website Publik MOVE.');
+      }
+      resetCmsForm();
       await onRefresh();
-      onNotify('Konten CMS berhasil dipublikasikan ke Website Publik MOVE.');
     } finally {
       setSaving(false);
     }
@@ -247,42 +303,86 @@ export function OperationsAndCmsView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-[#5B21B6] mb-1">
-            Tata Kelola Sekolah, Mitra Masyarakat &amp; CMS Website Publik
-          </p>
-          <h1 className="text-2xl font-bold text-[#171326] tracking-tight">
-            Operasional MOVE &amp; Administrasi
-          </h1>
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium text-[#5B21B6] mb-1">
+              Kontrol Penuh Web Publik, Input Layanan Lapangan, Mitra &amp; Administrasi
+            </p>
+            <h1 className="text-2xl font-bold text-[#171326] tracking-tight">
+              Pusat Kontrol Web &amp; Operasional MOVE
+            </h1>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenPublicPortal}
+            className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#5B21B6] hover:bg-[#4C1D95] text-white rounded-xl text-xs font-bold shadow-xs shrink-0 self-start sm:self-auto transition-colors cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Buka Halaman Web Publik</span>
+          </button>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-[#EFEBF8] rounded-xl overflow-x-auto max-w-full">
+        <div className="flex items-center gap-1.5 p-1.5 bg-[#E9E1FA]/90 border border-[#D8CBF5] rounded-xl overflow-x-auto max-w-full">
           {(
             [
+              { id: 'web_control', label: 'Kontrol Web Publik', icon: Sliders },
+              { id: 'field_records', label: 'Layanan & Peta', icon: MapPin },
               { id: 'partner', label: effectiveRole === UserRole.MITRA ? 'Pengajuan Layanan' : 'Mitra', icon: Handshake },
               { id: 'programs', label: 'Program', icon: Layers },
-              { id: 'cms', label: 'CMS Publik', icon: Globe },
+              { id: 'cms', label: 'CMS Berita', icon: Globe },
               { id: 'master', label: 'Master Data', icon: Database },
               { id: 'users', label: perms.canViewAllUsers ? 'Pengguna & RBAC' : 'Profil Saya', icon: UserCog },
             ] as const
           )
             .filter((t) => perms.allowedOperationsTabs.includes(t.id))
-            .map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSubTab(t.id)}
-                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  subTab === t.id ? 'bg-white text-[#171326] shadow-sm' : 'text-[#57506B]'
-                }`}
-              >
-                <t.icon className="w-3.5 h-3.5 text-[#5B21B6]" />
-                <span>{t.label}</span>
-              </button>
-            ))}
+            .map((t) => {
+              const active = subTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSubTab(t.id)}
+                  className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#5B21B6] text-white shadow-xs'
+                      : 'text-[#3C2868] hover:bg-white/80 hover:text-[#1A1033]'
+                  }`}
+                >
+                  <t.icon className={`w-3.5 h-3.5 ${active ? 'text-[#FBBF24]' : 'text-[#5B21B6]'}`} />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
         </div>
       </div>
+
+      {/* SUBTAB 0A: LIVE PUBLIC WEB PORTAL CONTROL */}
+      {subTab === 'web_control' && perms.allowedOperationsTabs.includes('web_control') && (
+        <PortalControlPanel
+          profile={profile}
+          portalConfig={portalConfig}
+          onRefresh={onRefresh}
+          onNotify={onNotify}
+          onOpenPublicPortal={onOpenPublicPortal}
+        />
+      )}
+
+      {/* SUBTAB 0B: LIVE FIELD SERVICE RECORDS & MAP PINS */}
+      {subTab === 'field_records' && perms.allowedOperationsTabs.includes('field_records') && (
+        <FieldServiceRecordsPanel
+          profile={profile}
+          effectiveRole={effectiveRole}
+          portalConfig={portalConfig}
+          serviceRecords={serviceRecords}
+          prefillDraft={fieldPrefill}
+          onClearPrefill={() => setFieldPrefill(null)}
+          onRefresh={onRefresh}
+          onNotify={onNotify}
+          onOpenPublicPortal={onOpenPublicPortal}
+        />
+      )}
 
       {/* SUBTAB 1: COMMUNITY PARTNER */}
       {subTab === 'partner' && perms.allowedOperationsTabs.includes('partner') && (
@@ -458,6 +558,27 @@ export function OperationsAndCmsView({
                               {REQUEST_STATUS_LABEL[st]}
                             </button>
                           ))}
+                          {perms.canManageFieldRecords && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFieldPrefill({
+                                  departmentCode: r.departmentCode || 'TSM',
+                                  customerName: r.partnerName,
+                                  occupation: r.organizationType,
+                                  serviceSummary: r.serviceCategory,
+                                  address: r.location,
+                                  notes: r.description,
+                                });
+                                setSubTab('field_records');
+                                onNotify(`Data "${r.partnerName}" disiapkan di formulir Layanan & Peta.`);
+                              }}
+                              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg bg-[#FFF7E6] border border-[#F59E0B] text-[#92400E] hover:bg-[#FEF3C7] cursor-pointer"
+                            >
+                              <MapPin className="w-3.5 h-3.5" />
+                              <span>Catat ke Layanan &amp; Peta</span>
+                            </button>
+                          )}
                         </div>
                       )}
 
@@ -645,11 +766,25 @@ export function OperationsAndCmsView({
               onSubmit={handleSubmitCms}
               className="lg:col-span-5 bg-white border border-[#E8E4F3] rounded-2xl p-6 space-y-4 self-start"
             >
-              <div>
-                <h2 className="text-base font-bold text-[#171326]">Terbitkan Konten CMS Publik</h2>
-                <p className="text-xs text-[#57506B]">
-                  Konten yang diterbitkan otomatis tampil di portal publik MOVE tanpa mengubah kode program.
-                </p>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-[#171326]">
+                    {editingCmsId ? 'Edit Konten CMS Publik' : 'Terbitkan Konten CMS Publik'}
+                  </h2>
+                  <p className="text-xs text-[#57506B]">
+                    Konten yang diterbitkan otomatis tampil di bagian Berita &amp; Prestasi Web Publik MOVE.
+                  </p>
+                </div>
+                {editingCmsId && (
+                  <button
+                    type="button"
+                    onClick={resetCmsForm}
+                    className="p-1.5 text-[#57506B] hover:text-[#171326] cursor-pointer"
+                    title="Batal edit"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -705,57 +840,142 @@ export function OperationsAndCmsView({
                   className="w-full rounded-lg border border-[#DCD6EE] px-3 py-2 text-sm"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171326] mb-1">Foto Sampul</label>
-                <select
-                  value={cImage}
-                  onChange={(e) => setCImage(e.target.value)}
-                  className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm bg-white"
-                >
-                  <option value={GENERATED_ASSETS.hero}>Kegiatan MOVE SMKN 1 Geger</option>
-                  <option value={GENERATED_ASSETS.automotive}>Layanan Bengkel Sepeda Motor (TSM)</option>
-                  <option value={GENERATED_ASSETS.digitalUmkm}>Pendampingan TKJ, Akuntansi, PS &amp; MP</option>
-                </select>
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-[#171326]">Foto Sampul</label>
+                <div className="aspect-[16/9] rounded-xl overflow-hidden border border-[#E8E4F3] bg-[#FAF9FE]">
+                  <MoveImage src={cImage} alt="Pratinjau CMS" className="w-full h-full object-cover" />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <label className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F3EFFD] hover:bg-[#E9E2FA] text-[#5B21B6] text-xs font-bold cursor-pointer">
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>{uploadingCmsPhoto ? 'Mengompresi...' : 'Upload Foto'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleUploadCmsImage(e.target.files?.[0])}
+                    />
+                  </label>
+                  <select
+                    aria-label="Pilih foto preset CMS"
+                    value={
+                      ([
+                        GENERATED_ASSETS.hero,
+                        GENERATED_ASSETS.automotive,
+                        GENERATED_ASSETS.digitalUmkm,
+                      ] as string[]).includes(cImage)
+                        ? cImage
+                        : ''
+                    }
+                    onChange={(e) => {
+                      if (e.target.value) setCImage(e.target.value);
+                    }}
+                    className="min-h-[36px] flex-1 rounded-lg border border-[#DCD6EE] px-2.5 text-xs bg-white"
+                  >
+                    <option value="">-- Pilih Foto Bawaan --</option>
+                    <option value={GENERATED_ASSETS.hero}>Kegiatan MOVE SMKN 1 Geger</option>
+                    <option value={GENERATED_ASSETS.automotive}>Layanan Bengkel Sepeda Motor (TSM)</option>
+                    <option value={GENERATED_ASSETS.digitalUmkm}>Pendampingan TKJ, Akuntansi, PS &amp; MP</option>
+                  </select>
+                </div>
               </div>
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#171326] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cPublished}
+                  onChange={(e) => setCPublished(e.target.checked)}
+                  className="h-4 w-4 accent-[#5B21B6] cursor-pointer"
+                />
+                <span>Langsung tayangkan di Web Publik</span>
+              </label>
               <button
                 type="submit"
                 disabled={saving}
                 className="w-full min-h-[44px] bg-[#5B21B6] hover:bg-[#4C1D95] text-white text-sm font-semibold rounded-xl cursor-pointer"
               >
-                Publikasikan ke Website MOVE
+                {saving
+                  ? 'Menyimpan...'
+                  : editingCmsId
+                  ? 'Simpan Perubahan Konten'
+                  : 'Publikasikan ke Website MOVE'}
               </button>
             </form>
           )}
 
           <div className={`${isLeadership ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-3`}>
-            {cmsContents.map((c) => (
-              <div
-                key={c.id}
-                className="bg-white border border-[#E8E4F3] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-              >
-                <div>
-                  <p className="text-xs text-[#57506B] mb-1">
-                    <strong className="text-[#5B21B6]">{c.category}</strong> · {c.eventDate} ·{' '}
-                    {c.published ? 'Tayang Publik' : 'Draft Tersembunyi'}
-                  </p>
-                  <h3 className="text-sm font-bold text-[#171326]">{c.title}</h3>
-                  <p className="text-xs text-[#57506B] mt-1 line-clamp-2">{c.excerpt}</p>
-                </div>
-                {isLeadership && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await toggleCmsPublished(profile, c.id, !c.published);
-                      await onRefresh();
-                      onNotify(`Status publikasi "${c.title}" diperbarui.`);
-                    }}
-                    className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold border border-[#DCD6EE] hover:border-[#5B21B6] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {c.published ? 'Tarik ke Draft' : 'Terbitkan'}
-                  </button>
-                )}
+            {cmsContents.length === 0 ? (
+              <div className="bg-white border border-[#E8E4F3] rounded-2xl p-10 text-center text-sm text-[#57506B]">
+                Belum ada berita atau publikasi CMS. Tambahkan konten di formulir sebelah kiri untuk langsung tampil di Web Publik.
               </div>
-            ))}
+            ) : (
+              cmsContents.map((c) => (
+                <div
+                  key={c.id}
+                  className={`bg-white border rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                    editingCmsId === c.id ? 'border-[#5B21B6] bg-[#FAF9FE]' : 'border-[#E8E4F3]'
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="w-16 h-12 rounded-lg overflow-hidden border border-[#E8E4F3] bg-[#FAF9FE] shrink-0">
+                      <MoveImage src={c.imageUrl} alt={c.title} className="w-full h-full object-cover" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs text-[#57506B] mb-1">
+                        <strong className="text-[#5B21B6]">{c.category}</strong> · {c.eventDate} ·{' '}
+                        {c.published ? 'Tayang Publik' : 'Draft Tersembunyi'}
+                      </p>
+                      <h3 className="text-sm font-bold text-[#171326]">{c.title}</h3>
+                      <p className="text-xs text-[#57506B] mt-1 line-clamp-2">{c.excerpt}</p>
+                    </div>
+                  </div>
+                  {isLeadership && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingCmsId(c.id);
+                          setCType(c.contentType);
+                          setCTitle(c.title);
+                          setCCategory(c.category);
+                          setCExcerpt(c.excerpt);
+                          setCBody(c.body);
+                          setCImage(c.imageUrl || GENERATED_ASSETS.hero);
+                          setCPublished(c.published);
+                        }}
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border border-[#DCD6EE] hover:border-[#5B21B6] rounded-lg cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-[#5B21B6]" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await toggleCmsPublished(profile, c.id, !c.published);
+                          await onRefresh();
+                          onNotify(`Status publikasi "${c.title}" diperbarui.`);
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 text-xs font-semibold border border-[#DCD6EE] hover:border-[#5B21B6] rounded-lg whitespace-nowrap cursor-pointer"
+                      >
+                        {c.published ? 'Draft' : 'Terbitkan'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Hapus ${c.title}`}
+                        onClick={async () => {
+                          await deleteCmsContent(profile, c.id);
+                          if (editingCmsId === c.id) resetCmsForm();
+                          await onRefresh();
+                          onNotify(`Konten "${c.title}" dihapus.`);
+                        }}
+                        className="min-h-[36px] p-2 text-[#6B6380] hover:text-rose-700 border border-[#DCD6EE] hover:border-rose-300 rounded-lg cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

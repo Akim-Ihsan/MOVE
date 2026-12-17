@@ -122,6 +122,8 @@
         "beneficiariesCount": { "type": "number" },
         "servicesCount": { "type": "number" },
         "productsCount": { "type": "number" },
+        "studentsCount": { "type": "number", "description": "Number of students in the MOVE group (2-5 students + 1 supervisor)." },
+        "estimatedValueIdr": { "type": "number", "description": "Estimated commercial service value in IDR if paid (service is 100% free for the community)." },
         "satisfactionScore": { "type": "number" },
         "isSustainable": { "type": "boolean" },
         "status": {
@@ -176,6 +178,8 @@
         "details": { "type": "string", "maxLength": 2000 },
         "findings": { "type": "string", "maxLength": 1000 },
         "evidenceNote": { "type": "string", "maxLength": 500 },
+        "photoPreview": { "type": "string", "maxLength": 220000, "description": "Compressed stage photo watermarked with MOVE logo and stage tag." },
+        "photoTag": { "type": "string", "enum": ["", "investigation", "action", "reflection", "demonstration"] },
         "status": { "type": "string", "enum": ["draft", "submitted", "revision", "verified"] },
         "teacherFeedback": { "type": "string", "maxLength": 600 },
         "verifiedBy": { "type": "string", "maxLength": 120 },
@@ -318,6 +322,88 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "actorName", "actorRole", "action", "targetCollection", "targetId", "summary", "createdAt"]
+    },
+    "PortalConfig": {
+      "title": "PortalConfig",
+      "description": "Editable public portal configuration controlling hero, about, 4 MOVE stages, active departments, school map hub, partner schools, and footer.",
+      "type": "object",
+      "properties": {
+        "heroEyebrow": { "type": "string", "maxLength": 120 },
+        "heroLine1": { "type": "string", "maxLength": 60 },
+        "heroLine2": { "type": "string", "maxLength": 60 },
+        "heroLine3": { "type": "string", "maxLength": 60 },
+        "heroDescription": { "type": "string", "maxLength": 500 },
+        "heroBadge": { "type": "string", "maxLength": 120 },
+        "heroImage": { "type": "string", "maxLength": 220000 },
+        "aboutHeading": { "type": "string", "maxLength": 180 },
+        "aboutParagraph1": { "type": "string", "maxLength": 1000 },
+        "aboutParagraph2": { "type": "string", "maxLength": 1000 },
+        "aboutQuote": { "type": "string", "maxLength": 400 },
+        "aboutImage": { "type": "string", "maxLength": 220000 },
+        "hubName": { "type": "string", "maxLength": 120 },
+        "hubShortLabel": { "type": "string", "maxLength": 40 },
+        "hubBadgeLabel": { "type": "string", "maxLength": 40 },
+        "hubAddress": { "type": "string", "maxLength": 240 },
+        "hubLat": { "type": "number" },
+        "hubLng": { "type": "number" },
+        "activeDepartments": { "type": "array" },
+        "stagesJson": { "type": "string", "maxLength": 10000 },
+        "partnerSchoolsJson": { "type": "string", "maxLength": 10000 },
+        "footerTagline": { "type": "string", "maxLength": 160 },
+        "footerCopyright": { "type": "string", "maxLength": 160 },
+        "allowPublicRequests": { "type": "boolean" },
+        "serviceRecordsSeeded": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "heroEyebrow", "heroLine1", "heroLine2", "heroLine3", "heroDescription", "heroBadge", "heroImage",
+        "aboutHeading", "aboutParagraph1", "aboutParagraph2", "aboutQuote", "aboutImage",
+        "hubName", "hubShortLabel", "hubBadgeLabel", "hubAddress", "hubLat", "hubLng",
+        "activeDepartments", "stagesJson", "partnerSchoolsJson",
+        "footerTagline", "footerCopyright", "allowPublicRequests", "serviceRecordsSeeded",
+        "updatedBy", "updatedAt"
+      ]
+    },
+    "FieldServiceRecord": {
+      "title": "FieldServiceRecord",
+      "description": "Executed community service record displayed live on the public portal map, impact stats, village cards, and customer recap table (no citizen phone PII stored).",
+      "type": "object",
+      "properties": {
+        "departmentCode": { "type": "string", "maxLength": 32 },
+        "groupNumber": { "type": "number" },
+        "groupLabel": { "type": "string", "maxLength": 60 },
+        "students": { "type": "array" },
+        "dateIso": { "type": "string", "maxLength": 20 },
+        "dateLabel": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "occupation": { "type": "string", "maxLength": 80 },
+        "vehicleType": { "type": "string", "maxLength": 120 },
+        "plateNumber": { "type": "string", "maxLength": 40 },
+        "serviceSummary": { "type": "string", "maxLength": 240 },
+        "address": { "type": "string", "maxLength": 240 },
+        "villageShort": { "type": "string", "maxLength": 120 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "checkpointCount": { "type": "number" },
+        "serviceFeeIdr": { "type": "number" },
+        "partsCostIdr": { "type": "number" },
+        "totalValueIdr": { "type": "number" },
+        "storyId": { "type": "string", "maxLength": 128 },
+        "photoUrl": { "type": "string", "maxLength": 220000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "published": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "departmentCode", "groupNumber", "groupLabel", "students", "dateIso", "dateLabel",
+        "customerName", "occupation", "vehicleType", "plateNumber", "serviceSummary",
+        "address", "villageShort", "latitude", "longitude", "checkpointCount",
+        "serviceFeeIdr", "partsCostIdr", "totalValueIdr", "storyId", "photoUrl", "notes",
+        "published", "createdBy", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -368,6 +454,14 @@
     "/cms_contents/{contentId}": {
       "schema": { "$ref": "#/entities/CmsContent" },
       "description": "Public website CMS content (news, gallery, achievements, testimonials, resources, showcase)."
+    },
+    "/portal_config/{configId}": {
+      "schema": { "$ref": "#/entities/PortalConfig" },
+      "description": "Live public portal appearance, 4 stages, active departments, school map hub, and partner schools configuration."
+    },
+    "/service_records/{recordId}": {
+      "schema": { "$ref": "#/entities/FieldServiceRecord" },
+      "description": "Executed field service records synced live to the public Google Map, stats, village cards, and recap table."
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

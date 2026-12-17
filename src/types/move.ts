@@ -101,6 +101,8 @@ export interface MoveProject {
   beneficiariesCount: number;
   servicesCount: number;
   productsCount: number;
+  studentsCount?: number;
+  estimatedValueIdr?: number;
   satisfactionScore: number;
   isSustainable: boolean;
   status: ProjectStatus;
@@ -133,6 +135,8 @@ export interface PhaseRecord {
   details: string;
   findings: string;
   evidenceNote: string;
+  photoPreview?: string;
+  photoTag?: MovePhase | '';
   status: PhaseRecordStatus;
   teacherFeedback: string;
   verifiedBy: string;
@@ -237,6 +241,83 @@ export interface AuditLog {
   createdAt?: { seconds: number; nanoseconds: number } | null;
 }
 
+export interface EditableMoveStage {
+  order: string;
+  title: string;
+  indonesianTitle: string;
+  shortDesc: string;
+  focus: string;
+  deliverable: string;
+  verification: string;
+}
+
+export interface EditablePartnerSchool {
+  id: string;
+  name: string;
+  location: string;
+  program: string;
+  logo: string;
+  website: string;
+}
+
+export interface PortalConfig {
+  id: string;
+  heroEyebrow: string;
+  heroLine1: string;
+  heroLine2: string;
+  heroLine3: string;
+  heroDescription: string;
+  heroBadge: string;
+  heroImage: string;
+  aboutHeading: string;
+  aboutParagraph1: string;
+  aboutParagraph2: string;
+  aboutQuote: string;
+  aboutImage: string;
+  hubName: string;
+  hubShortLabel: string;
+  hubBadgeLabel: string;
+  hubAddress: string;
+  hubLat: number;
+  hubLng: number;
+  activeDepartments: string[];
+  stagesJson: string;
+  partnerSchoolsJson: string;
+  footerTagline: string;
+  footerCopyright: string;
+  allowPublicRequests: boolean;
+  serviceRecordsSeeded: boolean;
+  updatedBy?: string;
+}
+
+export interface FieldServiceRecord {
+  id: string;
+  departmentCode: string;
+  groupNumber: number;
+  groupLabel: string;
+  students: string[];
+  dateIso: string;
+  dateLabel: string;
+  customerName: string;
+  occupation: string;
+  vehicleType: string;
+  plateNumber: string;
+  serviceSummary: string;
+  address: string;
+  villageShort: string;
+  latitude: number;
+  longitude: number;
+  checkpointCount: number;
+  serviceFeeIdr: number;
+  partsCostIdr: number;
+  totalValueIdr: number;
+  storyId: string;
+  photoUrl: string;
+  notes: string;
+  published: boolean;
+  createdBy: string;
+}
+
 export const GENERATED_ASSETS = {
   hero: '/src/assets/move-official/pengaturan/hero_69a911217cfe12d0c947.png',
   automotive: '/src/assets/move-official/pengaturan/tentang_5c142611aafc5582ae76.jpg',
@@ -335,8 +416,25 @@ export const SMKN1_GEGER_DEPARTMENTS = [
     sampleSolution: 'Contoh: Klasifikasi ulang map arsip fisik, pemindaian dokumen ke folder terindeks, dan penyusunan SOP persuratan.',
     sampleOutput: 'Contoh: 500 dokumen terarsip digital & buku indeks arsip desa',
     sampleIndicator: 'Contoh: Waktu pencarian surat turun dari 15 menit menjadi < 2 menit',
+    defaultRatePerServiceIdr: 250000,
   },
 ] as const;
+
+export const DEPARTMENT_ESTIMATED_RATE_IDR: Record<string, number> = {
+  TSM: 150000,
+  TKJ: 250000,
+  AK: 350000,
+  PS: 300000,
+  MP: 250000,
+};
+
+export function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(Math.max(0, Math.round(amount || 0)));
+}
 
 export type Smkn1DepartmentCode = (typeof SMKN1_GEGER_DEPARTMENTS)[number]['code'];
 

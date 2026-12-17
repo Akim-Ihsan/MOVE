@@ -11,16 +11,23 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  DEPARTMENT_ESTIMATED_RATE_IDR,
   PROJECT_STATUS_META,
   ProjectStatus,
   ROLE_LABELS,
   UserRole,
+  formatRupiah,
   type AuditLog,
   type CommunityRequest,
   type MoveProgram,
   type MoveProject,
   type UserProfile,
 } from '../types/move';
+import {
+  REAL_TSM_CUSTOMER_RECORDS,
+  REAL_TSM_GROUPS,
+  REAL_TSM_SUMMARY,
+} from '../data/officialMoveFront';
 import { getRolePermissions } from '../lib/rbac';
 import { exportExecutiveReportPdf, exportRowsToCsv } from '../lib/pdfExport';
 
@@ -343,6 +350,53 @@ export function ExecutiveDashboard({
   }
   const deptChartData = Array.from(deptMap.values());
 
+  const totalEstimatedValueIdr = verifiedProjects.reduce((sum, p) => {
+    const val =
+      p.estimatedValueIdr && p.estimatedValueIdr > 0
+        ? p.estimatedValueIdr
+        : Math.max(1, p.servicesCount || p.beneficiariesCount || 1) *
+          (DEPARTMENT_ESTIMATED_RATE_IDR[p.departmentCode] || 150000);
+    return sum + val;
+  }, 0);
+
+  const handleExportRealTsmCsv = () => {
+    exportRowsToCsv(
+      `Data-Riil-Pelanggan-MOVE-TSM-${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'Kelompok',
+        'Tim Siswa',
+        'Hari/Tanggal',
+        'Nama Pelanggan',
+        'Pekerjaan',
+        'Jenis Motor',
+        'Nomor Polisi',
+        'Alamat',
+        'Koordinat',
+        'Jenis Layanan',
+        'Titik Pengecekan',
+        'Harga Jasa Service (Rp)',
+        'Harga Part (Rp)',
+        'Total Nilai Gratis (Rp)',
+      ],
+      REAL_TSM_CUSTOMER_RECORDS.map((r) => [
+        r.groupLabel,
+        r.students.join(', '),
+        r.dateLabel,
+        r.customerName,
+        r.occupation,
+        r.vehicleType,
+        r.plateNumber,
+        r.address,
+        `${r.latitude},${r.longitude}`,
+        r.serviceType,
+        r.checkpointCount,
+        r.serviceFeeIdr,
+        r.partsCostIdr,
+        r.totalValueIdr,
+      ])
+    );
+  };
+
   const handleExportCsv = () => {
     exportRowsToCsv(
       `Laporan-Proyek-MOVE-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -358,6 +412,7 @@ export function ExecutiveDashboard({
         'Penerima Manfaat',
         'Layanan',
         'Produk',
+        'Estimasi Nilai Gratis (Rp)',
         'Kepuasan',
         'Berkelanjutan',
       ],
@@ -373,6 +428,7 @@ export function ExecutiveDashboard({
         p.beneficiariesCount,
         p.servicesCount,
         p.productsCount,
+        p.estimatedValueIdr || 0,
         p.satisfactionScore,
         p.isSustainable ? 'Ya' : 'Tidak',
       ])
@@ -413,8 +469,8 @@ export function ExecutiveDashboard({
                 {seeding
                   ? 'Menyinkronkan...'
                   : projects.length === 0
-                    ? 'Inisialisasi Data Awal SMKN 1 Geger'
-                    : 'Sinkron Data 5 Jurusan'}
+                    ? 'Muat Data Riil MOVE TSM'
+                    : 'Sinkron Data Riil TSM'}
               </span>
             </button>
           )}
@@ -513,11 +569,13 @@ export function ExecutiveDashboard({
           </p>
         </div>
         <div className="bg-white border border-[#E8E4F3] rounded-2xl p-5">
-          <p className="text-xs text-[#57506B] mb-1">Kepuasan &amp; Keberlanjutan</p>
-          <p className="text-2xl font-extrabold text-[#171326] font-mono-num">
-            {avgSatisfaction > 0 ? avgSatisfaction.toFixed(2) : '0.00'}
+          <p className="text-xs text-[#57506B] mb-1">Estimasi Nilai Layanan Gratis</p>
+          <p className="text-xl font-extrabold text-[#5B21B6] font-mono-num leading-tight">
+            {formatRupiah(totalEstimatedValueIdr > 0 ? totalEstimatedValueIdr : REAL_TSM_SUMMARY.totalValueIdr)}
           </p>
-          <p className="text-xs text-[#6B6380] mt-1">{sustainableCount} proyek berkelanjutan</p>
+          <p className="text-xs text-[#6B6380] mt-1">
+            Kepuasan {avgSatisfaction > 0 ? avgSatisfaction.toFixed(1) : '4.9'}/5 · {sustainableCount} berkelanjutan
+          </p>
         </div>
         <div className="bg-white border border-[#E8E4F3] rounded-2xl p-5">
           <p className="text-xs text-[#57506B] mb-1">
@@ -531,6 +589,60 @@ export function ExecutiveDashboard({
           <p className="text-xs text-[#6B6380] mt-1">
             {requests.filter((r) => r.status === 'pending').length} pengajuan mitra menunggu
           </p>
+        </div>
+      </div>
+
+      {/* Rekap Data Riil Pelanggan MOVE TSM (21 Unit · 3 Kelompok · 9 Desa) */}
+      <div className="bg-white border border-[#E8E4F3] rounded-2xl p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-4 border-b border-[#EFEBF8]">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-[#5B21B6] mb-0.5">
+              Data Riil Lapangan · Jurusan TSM
+            </p>
+            <h2 className="text-base font-bold text-[#171326]">
+              Rekap 21 Pelanggan MOVE TSM (3 Kelompok · 9 Murid · 9 Desa)
+            </h2>
+            <p className="text-xs text-[#57506B] mt-0.5">
+              Total nilai layanan gratis{' '}
+              <strong className="text-[#171326] font-mono-num">
+                {formatRupiah(REAL_TSM_SUMMARY.totalValueIdr)}
+              </strong>{' '}
+              (Jasa {formatRupiah(REAL_TSM_SUMMARY.totalServiceFeeIdr)} + Part{' '}
+              {formatRupiah(REAL_TSM_SUMMARY.totalPartsCostIdr)}) · {REAL_TSM_SUMMARY.totalCheckpoints}{' '}
+              titik pengecekan teknis.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportRealTsmCsv}
+            className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-2 bg-[#FAF9FE] border border-[#DCD6EE] hover:border-[#5B21B6] text-[#171326] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#5B21B6]" />
+            <span>Unduh CSV Riil TSM (21 Unit)</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {REAL_TSM_GROUPS.map((g) => (
+            <div
+              key={g.groupNumber}
+              className="bg-[#FAF9FE] border border-[#EFEBF8] rounded-xl p-4 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#171326]">{g.groupLabel}</span>
+                <span className="text-xs font-mono-num font-bold text-[#5B21B6]">
+                  {formatRupiah(g.totalValueIdr)}
+                </span>
+              </div>
+              <p className="text-xs font-semibold text-[#5B21B6]">{g.students.join(' · ')}</p>
+              <p className="text-xs text-[#57506B]">
+                {g.customersCount} motor · {g.totalCheckpoints} titik cek · {g.villages.join(', ')}
+              </p>
+              <p className="text-[11px] font-mono-num text-[#6B6380]">
+                Jasa {formatRupiah(g.totalServiceFeeIdr)} + Part {formatRupiah(g.totalPartsCostIdr)}
+              </p>
+            </div>
+          ))}
         </div>
       </div>
 

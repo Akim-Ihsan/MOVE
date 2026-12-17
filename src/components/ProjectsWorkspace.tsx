@@ -4,12 +4,15 @@ import {
   Camera,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   FileText,
   Plus,
   Search,
+  Trash2,
   Users,
 } from 'lucide-react';
 import {
+  DEPARTMENT_ESTIMATED_RATE_IDR,
   GENERATED_ASSETS,
   MovePhase,
   PHASE_META,
@@ -17,6 +20,7 @@ import {
   ProjectStatus,
   SMKN1_GEGER_DEPARTMENTS,
   UserRole,
+  formatRupiah,
   getDepartmentPreset,
   type MasterItem,
   type MoveProgram,
@@ -29,7 +33,6 @@ import {
 import {
   addJournalEntry,
   addProjectMember,
-  compressImageFile,
   createProject,
   fetchProjectDetails,
   moderateJournalEntry,
@@ -37,6 +40,7 @@ import {
   upsertPhaseRecord,
   verifyPhaseRecord,
 } from '../lib/moveService';
+import { readAndStampMovePhoto, stampMovePhotoFromDataUrl } from '../lib/movePhotoWatermark';
 import { getRolePermissions } from '../lib/rbac';
 import { MoveImage } from './MoveImage';
 
@@ -90,15 +94,20 @@ export function ProjectsWorkspace({
   const [phases, setPhases] = useState<PhaseRecord[]>([]);
   const [journals, setJournals] = useState<ProjectJournal[]>([]);
 
-  // Active phase editing
+  // Active phase editing (with mandatory tagged MOVE photo)
   const [activePhase, setActivePhase] = useState<MovePhase>(MovePhase.INVESTIGATION);
   const [phaseSummary, setPhaseSummary] = useState('');
   const [phaseDetails, setPhaseDetails] = useState('');
   const [phaseFindings, setPhaseFindings] = useState('');
   const [phaseEvidence, setPhaseEvidence] = useState('');
   const [phaseFeedback, setPhaseFeedback] = useState('');
+  const [phasePhotoRaw, setPhasePhotoRaw] = useState('');
+  const [phasePhotoPreview, setPhasePhotoPreview] = useState('');
+  const [phasePhotoTag, setPhasePhotoTag] = useState<MovePhase>(MovePhase.INVESTIGATION);
+  const [phaseIncludeLogo, setPhaseIncludeLogo] = useState(true);
+  const [stampingPhasePhoto, setStampingPhasePhoto] = useState(false);
 
-  // New project form state (strictly tailored to SMKN 1 Geger 5 departments)
+  // New project form state (strictly tailored to SMKN 1 Geger 5 departments + 2–5 students rule)
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const initialPreset = getDepartmentPreset(
     SMKN1_GEGER_DEPARTMENTS.some((d) => d.code === profile.departmentCode)
@@ -120,6 +129,12 @@ export function ProjectsWorkspace({
   const [formSolution, setFormSolution] = useState('');
   const [formTarget, setFormTarget] = useState('');
   const [formIndicator, setFormIndicator] = useState('');
+  const [formEstimatedValueIdr, setFormEstimatedValueIdr] = useState<number>(
+    (DEPARTMENT_ESTIMATED_RATE_IDR[initialPreset.code] || 150000) * 10
+  );
+  const [formExtraMembers, setFormExtraMembers] = useState<
+    Array<{ name: string; nis: string; roleInTeam: string }>
+  >([{ name: '', nis: '', roleInTeam: 'Anggota Teknis' }]);
 
   const activeDeptPreset = getDepartmentPreset(formDept);
 
@@ -128,13 +143,14 @@ export function ProjectsWorkspace({
     const preset = getDepartmentPreset(nextDept);
     setFormClass(preset.classes[2]);
     setFormCategory(preset.serviceCategories[0]);
+    setFormEstimatedValueIdr((DEPARTMENT_ESTIMATED_RATE_IDR[nextDept] || 150000) * 10);
     const matchingProgram = programs.find((pr) => pr.departmentCode === nextDept);
     if (matchingProgram) {
       setFormProgramId(matchingProgram.id);
     }
   };
 
-  // New journal form state
+  // New journal form state (with stage tag + MOVE logo stamping)
   const [jDate, setJDate] = useState(new Date().toISOString().slice(0, 10));
   const [jTitle, setJTitle] = useState('');
   const [jLocation, setJLocation] = useState('');
@@ -143,9 +159,12 @@ export function ProjectsWorkspace({
   const [jObstacles, setJObstacles] = useState('');
   const [jSolution, setJSolution] = useState('');
   const [jFollowUp, setJFollowUp] = useState('');
-  const [jDocCategory, setJDocCategory] = useState('Pelaksanaan Action');
+  const [jDocCategory, setJDocCategory] = useState('Action');
   const [jDocCaption, setJDocCaption] = useState('');
+  const [jPhotoRaw, setJPhotoRaw] = useState('');
   const [jPhotoPreview, setJPhotoPreview] = useState('');
+  const [jPhotoTag, setJPhotoTag] = useState<MovePhase>(MovePhase.ACTION);
+  const [jIncludeLogo, setJIncludeLogo] = useState(true);
   const [compressing, setCompressing] = useState(false);
 
   // Member add state
@@ -160,6 +179,8 @@ export function ProjectsWorkspace({
   const [editBeneficiaries, setEditBeneficiaries] = useState(0);
   const [editServices, setEditServices] = useState(0);
   const [editProducts, setEditProducts] = useState(0);
+  const [editStudentsCount, setEditStudentsCount] = useState(3);
+  const [editEstimatedValueIdr, setEditEstimatedValueIdr] = useState(0);
   const [editSatisfaction, setEditSatisfaction] = useState(4.5);
   const [editSustainable, setEditSustainable] = useState(false);
 
@@ -186,6 +207,8 @@ export function ProjectsWorkspace({
       setEditBeneficiaries(proj.beneficiariesCount);
       setEditServices(proj.servicesCount);
       setEditProducts(proj.productsCount);
+      setEditStudentsCount(proj.studentsCount || Math.max(2, Math.min(5, details.members.length || 3)));
+      setEditEstimatedValueIdr(proj.estimatedValueIdr || 0);
       setEditSatisfaction(proj.satisfactionScore || 4.5);
       setEditSustainable(proj.isSustainable);
     } finally {
@@ -206,11 +229,58 @@ export function ProjectsWorkspace({
     setPhaseFindings(rec?.findings || '');
     setPhaseEvidence(rec?.evidenceNote || '');
     setPhaseFeedback(rec?.teacherFeedback || '');
+    setPhasePhotoRaw('');
+    setPhasePhotoPreview(rec?.photoPreview || '');
+    setPhasePhotoTag((rec?.photoTag as MovePhase) || activePhase);
   }, [activePhase, phases]);
+
+  const handlePhasePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setStampingPhasePhoto(true);
+    try {
+      const { rawDataUrl, stampedDataUrl } = await readAndStampMovePhoto(file, {
+        phaseTag: phasePhotoTag,
+        includeMoveLogo: phaseIncludeLogo,
+        locationLabel: selectedProject?.location || 'SMKN 1 Geger · Kab. Madiun',
+      });
+      setPhasePhotoRaw(rawDataUrl);
+      setPhasePhotoPreview(stampedDataUrl);
+      onNotify(`Foto tahapan berhasil diberi tag ${PHASE_META[phasePhotoTag].label} & logo MOVE.`);
+    } catch {
+      onNotify('Gagal memproses foto tahapan. Pastikan format JPG/PNG/WebP.');
+    } finally {
+      setStampingPhasePhoto(false);
+    }
+  };
+
+  const handleRestampPhasePhoto = async (nextTag: MovePhase, nextIncludeLogo: boolean) => {
+    setPhasePhotoTag(nextTag);
+    setPhaseIncludeLogo(nextIncludeLogo);
+    if (!phasePhotoRaw) return;
+    setStampingPhasePhoto(true);
+    try {
+      const stamped = await stampMovePhotoFromDataUrl(phasePhotoRaw, {
+        phaseTag: nextTag,
+        includeMoveLogo: nextIncludeLogo,
+        locationLabel: selectedProject?.location || 'SMKN 1 Geger · Kab. Madiun',
+      });
+      setPhasePhotoPreview(stamped);
+    } catch {
+      onNotify('Gagal memperbarui tag foto.');
+    } finally {
+      setStampingPhasePhoto(false);
+    }
+  };
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTitle.trim() || !formPartner.trim() || !formProblem.trim()) return;
+    const filledExtras = formExtraMembers.filter((m) => m.name.trim().length >= 2);
+    if (filledExtras.length < 1) {
+      onNotify('Kelompok MOVE wajib beranggotakan 2–5 murid. Mohon isi minimal 1 anggota selain Ketua.');
+      return;
+    }
     setSaving(true);
     try {
       const coverMap: Record<string, string> = {
@@ -238,6 +308,9 @@ export function ProjectsWorkspace({
         targetOutput: formTarget,
         successIndicator: formIndicator,
         coverImage: coverMap[formDept] || GENERATED_ASSETS.hero,
+        studentsCount: Math.max(2, Math.min(5, 1 + filledExtras.length)),
+        estimatedValueIdr: Number(formEstimatedValueIdr) || 0,
+        initialMembers: filledExtras.slice(0, 4),
       });
       await onRefresh();
       setShowCreate(false);
@@ -245,7 +318,8 @@ export function ProjectsWorkspace({
       setFormPartner('');
       setFormProblem('');
       setFormSolution('');
-      onNotify('Proposal proyek MOVE berhasil diajukan ke database.');
+      setFormExtraMembers([{ name: '', nis: '', roleInTeam: 'Anggota Teknis' }]);
+      onNotify('Proposal proyek MOVE (2–5 murid + 1 guru pembimbing) berhasil diajukan.');
       onSelectProject(newId);
     } finally {
       setSaving(false);
@@ -255,6 +329,10 @@ export function ProjectsWorkspace({
   const handleSavePhase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProject || !phaseSummary.trim()) return;
+    if (!phasePhotoPreview) {
+      onNotify(`Wajib unggah foto bertag ${PHASE_META[activePhase].label} beserta logo MOVE untuk tahapan ini.`);
+      return;
+    }
     setSaving(true);
     try {
       const existing = phases.find((p) => p.phase === activePhase);
@@ -263,9 +341,11 @@ export function ProjectsWorkspace({
         details: phaseDetails,
         findings: phaseFindings,
         evidenceNote: phaseEvidence,
+        photoPreview: phasePhotoPreview,
+        photoTag: phasePhotoTag,
       });
       await Promise.all([onRefresh(), loadSelectedDetails(selectedProject)]);
-      onNotify(`Laporan fase ${PHASE_META[activePhase].label} berhasil dikirim.`);
+      onNotify(`Laporan & foto bertag ${PHASE_META[phasePhotoTag].label} berhasil dikirim.`);
     } finally {
       setSaving(false);
     }
@@ -294,10 +374,35 @@ export function ProjectsWorkspace({
     if (!file) return;
     setCompressing(true);
     try {
-      const compressed = await compressImageFile(file, 640, 0.65);
-      setJPhotoPreview(compressed);
+      const { rawDataUrl, stampedDataUrl } = await readAndStampMovePhoto(file, {
+        phaseTag: jPhotoTag,
+        includeMoveLogo: jIncludeLogo,
+        locationLabel: jLocation || selectedProject?.location || 'SMKN 1 Geger · Kab. Madiun',
+      });
+      setJPhotoRaw(rawDataUrl);
+      setJPhotoPreview(stampedDataUrl);
     } catch {
       onNotify('Gagal memproses foto. Pastikan format JPG/PNG/WebP.');
+    } finally {
+      setCompressing(false);
+    }
+  };
+
+  const handleRestampJournalPhoto = async (nextTag: MovePhase, nextIncludeLogo: boolean) => {
+    setJPhotoTag(nextTag);
+    setJIncludeLogo(nextIncludeLogo);
+    setJDocCategory(PHASE_META[nextTag].label);
+    if (!jPhotoRaw) return;
+    setCompressing(true);
+    try {
+      const stamped = await stampMovePhotoFromDataUrl(jPhotoRaw, {
+        phaseTag: nextTag,
+        includeMoveLogo: nextIncludeLogo,
+        locationLabel: jLocation || selectedProject?.location || 'SMKN 1 Geger · Kab. Madiun',
+      });
+      setJPhotoPreview(stamped);
+    } catch {
+      onNotify('Gagal memperbarui stempel foto jurnal.');
     } finally {
       setCompressing(false);
     }
@@ -317,7 +422,7 @@ export function ProjectsWorkspace({
         obstacles: jObstacles,
         solution: jSolution,
         followUp: jFollowUp,
-        docCategory: jDocCategory,
+        docCategory: `Tag ${PHASE_META[jPhotoTag].label}`,
         docCaption: jDocCaption || jTitle,
         photoPreview: jPhotoPreview,
       });
@@ -327,9 +432,10 @@ export function ProjectsWorkspace({
       setJSolution('');
       setJFollowUp('');
       setJDocCaption('');
+      setJPhotoRaw('');
       setJPhotoPreview('');
       await loadSelectedDetails(selectedProject);
-      onNotify('Jurnal aktivitas dan dokumentasi berhasil disimpan (menunggu moderasi guru).');
+      onNotify('Jurnal aktivitas & foto bertag MOVE berhasil disimpan (menunggu moderasi guru).');
     } finally {
       setSaving(false);
     }
@@ -338,6 +444,10 @@ export function ProjectsWorkspace({
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProject || !mName.trim()) return;
+    if (members.length >= 5) {
+      onNotify('Kelompok MOVE maksimal terdiri dari 5 murid dan 1 guru pembimbing.');
+      return;
+    }
     setSaving(true);
     try {
       await addProjectMember(profile, selectedProject.id, {
@@ -367,11 +477,13 @@ export function ProjectsWorkspace({
         beneficiariesCount: Number(editBeneficiaries) || 0,
         servicesCount: Number(editServices) || 0,
         productsCount: Number(editProducts) || 0,
+        studentsCount: Math.max(2, Math.min(5, Number(editStudentsCount) || 2)),
+        estimatedValueIdr: Math.max(0, Number(editEstimatedValueIdr) || 0),
         satisfactionScore: Math.min(5, Math.max(0, Number(editSatisfaction) || 0)),
         isSustainable: editSustainable,
       });
       await onRefresh();
-      onNotify('Status proyek & data dampak terverifikasi diperbarui.');
+      onNotify('Status proyek, jumlah murid, & estimasi nilai layanan gratis diperbarui.');
     } finally {
       setSaving(false);
     }
@@ -419,6 +531,22 @@ export function ProjectsWorkspace({
                 Mitra: <strong className="text-[#171326]">{selectedProject.partnerName}</strong> · Lokasi:{' '}
                 {selectedProject.location} · Pembimbing: {selectedProject.supervisorName}
               </p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#57506B] pb-4 mb-4 border-b border-[#F1EEF9]">
+                <span>
+                  Kelompok:{' '}
+                  <strong className="text-[#171326] font-mono-num">
+                    {selectedProject.studentsCount || Math.max(2, members.length)} Murid
+                  </strong>{' '}
+                  (aturan 2–5 murid + 1 pembimbing)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Estimasi Nilai Layanan Gratis:{' '}
+                  <strong className="text-[#5B21B6] font-mono-num">
+                    {formatRupiah(selectedProject.estimatedValueIdr || 0)}
+                  </strong>
+                </span>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
                 <div>
                   <p className="text-xs font-semibold text-[#5B21B6] mb-1">Permasalahan Masyarakat</p>
@@ -441,9 +569,9 @@ export function ProjectsWorkspace({
               </div>
               <div>
                 <div className="flex items-center justify-between text-xs mb-1.5">
-                  <span className="text-[#57506B]">Progres Verifikasi 4 Fase</span>
+                  <span className="text-[#57506B]">Progres 4 Tahapan Wajib</span>
                   <span className="font-mono-num font-semibold text-[#5B21B6]">
-                    {verifiedPhaseCount}/4 ({verifiedPhaseCount * 25}%)
+                    {verifiedPhaseCount}/4 terverifikasi · {phases.filter((p) => Boolean(p.photoPreview)).length}/4 foto
                   </span>
                 </div>
                 <div className="h-2 bg-[#EFEBF8] rounded-full overflow-hidden">
@@ -499,6 +627,8 @@ export function ProjectsWorkspace({
                       | 'reflectionStatus'
                       | 'demonstrationStatus';
                     const phStatus = selectedProject[stKey];
+                    const phRecord = phases.find((p) => p.phase === ph);
+                    const hasPhoto = Boolean(phRecord?.photoPreview);
                     const active = activePhase === ph;
                     return (
                       <button
@@ -529,6 +659,13 @@ export function ProjectsWorkspace({
                         </div>
                         <p className="text-sm font-bold text-[#171326]">{meta.label}</p>
                         <p className="text-xs text-[#57506B] mt-1 line-clamp-2">{meta.subtitle}</p>
+                        <p
+                          className={`text-[11px] font-semibold mt-2 ${
+                            hasPhoto ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {hasPhoto ? `Foto bertag ${meta.label} + Logo MOVE terunggah` : 'Wajib unggah foto bertag'}
+                        </p>
                       </button>
                     );
                   })}
@@ -611,11 +748,112 @@ export function ProjectsWorkspace({
                       </div>
                     </div>
 
+                    {/* MANDATORY PHASE PHOTO WITH STAGE TAG & MOVE LOGO WATERMARK */}
+                    <div className="rounded-2xl border border-[#E8E4F3] bg-[#FAF9FE] p-4 sm:p-5 space-y-3.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold text-[#171326]">
+                            Foto Wajib Tahapan · Tag Tahapan &amp; Logo MOVE
+                          </p>
+                          <p className="text-[11px] text-[#57506B]">
+                            Setiap proyek wajib melampirkan foto pada ke-4 tahapan. Pilih tag tahapan dan logo MOVE akan disematkan otomatis pada foto.
+                          </p>
+                        </div>
+                        {phasePhotoPreview && (
+                          <a
+                            href={phasePhotoPreview}
+                            download={`MOVE-${selectedProject.projectNumber}-${phasePhotoTag}.jpg`}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5B21B6] hover:underline whitespace-nowrap shrink-0"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Unduh Foto Bertag</span>
+                          </a>
+                        )}
+                      </div>
+
+                      {canEditWork && (
+                        <>
+                          <div>
+                            <span className="block text-[11px] font-semibold text-[#57506B] mb-1.5">
+                              Pilih Tag Tahapan pada Foto
+                            </span>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              {PHASE_LIST.map((tagPhase) => {
+                                const selected = phasePhotoTag === tagPhase;
+                                return (
+                                  <button
+                                    key={tagPhase}
+                                    type="button"
+                                    onClick={() => handleRestampPhasePhoto(tagPhase, phaseIncludeLogo)}
+                                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                                      selected
+                                        ? 'bg-[#202124] border-[#202124] text-[#FCD34D]'
+                                        : 'bg-white border-[#DCD6EE] text-[#171326] hover:border-[#5B21B6]'
+                                    }`}
+                                  >
+                                    {PHASE_META[tagPhase].order} · {PHASE_META[tagPhase].label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#171326] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={phaseIncludeLogo}
+                                onChange={(e) => handleRestampPhasePhoto(phasePhotoTag, e.target.checked)}
+                                className="w-4 h-4 accent-[#5B21B6]"
+                              />
+                              <span>Sematkan Logo Resmi MOVE pada Foto</span>
+                            </label>
+
+                            <label className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-dashed border-[#5B21B6] text-xs font-semibold text-[#5B21B6] hover:bg-[#F3EFFD] cursor-pointer">
+                              <Camera className="w-4 h-4" />
+                              <span>
+                                {stampingPhasePhoto
+                                  ? 'Memasang Tag & Logo MOVE...'
+                                  : phasePhotoPreview
+                                  ? 'Ganti Foto Tahapan'
+                                  : 'Unggah / Ambil Foto Tahapan'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                capture="environment"
+                                onChange={handlePhasePhotoUpload}
+                                className="sr-only"
+                              />
+                            </label>
+                          </div>
+                        </>
+                      )}
+
+                      {phasePhotoPreview ? (
+                        <div className="space-y-1.5">
+                          <img
+                            src={phasePhotoPreview}
+                            alt={`Foto bertag ${PHASE_META[phasePhotoTag].label} dengan logo MOVE`}
+                            className="w-full max-h-72 object-cover rounded-xl border border-[#E8E4F3]"
+                          />
+                          <p className="text-[11px] text-[#57506B]">
+                            Tag aktif: <strong className="text-[#171326]">{PHASE_META[phasePhotoTag].label}</strong>
+                            {phaseIncludeLogo ? ' · Logo MOVE tersemat otomatis' : ''}
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
+                          Belum ada foto untuk tahap {PHASE_META[activePhase].label}. Unggah foto lapangan untuk menempelkan tag tahapan &amp; logo MOVE secara otomatis.
+                        </p>
+                      )}
+                    </div>
+
                     <div className="flex flex-wrap items-center gap-3 pt-2">
                       {canEditWork ? (
                         <button
                           type="submit"
-                          disabled={saving}
+                          disabled={saving || stampingPhasePhoto}
                           className="min-h-[44px] px-5 py-2.5 bg-[#5B21B6] hover:bg-[#4C1D95] text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
                         >
                           {saving ? 'Menyimpan...' : `Simpan & Kirim Fase ${PHASE_META[activePhase].label}`}
@@ -694,16 +932,19 @@ export function ProjectsWorkspace({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171326] mb-1">Kategori</label>
+                      <label className="block text-xs font-semibold text-[#171326] mb-1">
+                        Tag Tahapan MOVE
+                      </label>
                       <select
-                        value={jDocCategory}
-                        onChange={(e) => setJDocCategory(e.target.value)}
-                        className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm bg-white"
+                        value={jPhotoTag}
+                        onChange={(e) => handleRestampJournalPhoto(e.target.value as MovePhase, jIncludeLogo)}
+                        className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm bg-white font-medium"
                       >
-                        <option>Observasi Awal</option>
-                        <option>Pelaksanaan Action</option>
-                        <option>Pengujian Produk</option>
-                        <option>Serah Terima Mitra</option>
+                        {PHASE_LIST.map((ph) => (
+                          <option key={ph} value={ph}>
+                            {PHASE_META[ph].order} · {PHASE_META[ph].label}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -777,17 +1018,28 @@ export function ProjectsWorkspace({
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171326] mb-1.5">
-                      Foto Dokumentasi (Kamera HP / Galeri)
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-semibold text-[#171326]">
+                        Foto Dokumentasi (Otomatis Tag {PHASE_META[jPhotoTag].label} + Logo MOVE)
+                      </label>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs text-[#57506B] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={jIncludeLogo}
+                        onChange={(e) => handleRestampJournalPhoto(jPhotoTag, e.target.checked)}
+                        className="w-4 h-4 accent-[#5B21B6]"
+                      />
+                      <span>Sematkan Logo Resmi MOVE pada Foto</span>
                     </label>
                     <label className="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 border border-dashed border-[#C4B5FD] bg-[#FAF9FE] hover:bg-[#F3EFFD] rounded-xl text-xs font-semibold text-[#5B21B6] cursor-pointer">
                       <Camera className="w-4 h-4" />
                       <span>
                         {compressing
-                          ? 'Mengompresi gambar...'
+                          ? 'Memasang Tag & Logo MOVE...'
                           : jPhotoPreview
-                          ? 'Ganti Foto Terkompresi'
+                          ? 'Ganti Foto Bertag MOVE'
                           : 'Ambil Foto / Pilih dari Galeri'}
                       </span>
                       <input
@@ -802,8 +1054,8 @@ export function ProjectsWorkspace({
                       <div className="mt-3 space-y-2">
                         <img
                           src={jPhotoPreview}
-                          alt="Pratinjau foto dokumentasi"
-                          className="w-full h-36 object-cover rounded-xl border border-[#E8E4F3]"
+                          alt="Pratinjau foto dokumentasi bertag MOVE"
+                          className="w-full h-44 object-cover rounded-xl border border-[#E8E4F3]"
                         />
                         <input
                           type="text"
@@ -997,18 +1249,28 @@ export function ProjectsWorkspace({
                   </div>
                   <button
                     type="submit"
-                    disabled={saving}
-                    className="w-full min-h-[44px] bg-[#5B21B6] hover:bg-[#4C1D95] text-white text-sm font-semibold rounded-xl cursor-pointer"
+                    disabled={saving || members.length >= 5}
+                    className="w-full min-h-[44px] bg-[#5B21B6] hover:bg-[#4C1D95] text-white text-sm font-semibold rounded-xl cursor-pointer disabled:opacity-50"
                   >
-                    Tambahkan Anggota
+                    {members.length >= 5 ? 'Maksimal 5 Murid Tercapai' : 'Tambahkan Anggota'}
                   </button>
                 </form>
                 )}
 
                 <div className={`${canEditWork ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-[#E8E4F3] rounded-2xl p-6`}>
-                  <h2 className="text-base font-bold text-[#171326] mb-4">
-                    Daftar Anggota Kelompok ({members.length})
-                  </h2>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <h2 className="text-base font-bold text-[#171326]">
+                      Daftar Anggota Kelompok ({members.length} / 5 Murid)
+                    </h2>
+                    <span className="text-xs font-semibold text-[#5B21B6]">
+                      1 Guru Pembimbing: {selectedProject.supervisorName}
+                    </span>
+                  </div>
+                  {members.length < 2 && (
+                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 mb-4">
+                      Ketentuan kelompok MOVE adalah 2–5 murid dengan 1 guru pembimbing. Tambahkan minimal {2 - members.length} murid lagi.
+                    </p>
+                  )}
                   {members.length === 0 ? (
                     <p className="text-sm text-[#57506B]">Belum ada anggota tambahan tercatat.</p>
                   ) : (
@@ -1088,6 +1350,37 @@ export function ProjectsWorkspace({
                       onChange={(e) => setEditProducts(Number(e.target.value))}
                       className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm font-mono-num"
                     />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#171326] mb-1">
+                      Jumlah Murid Terlibat (2–5 Murid)
+                    </label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={5}
+                      disabled={!canVerify}
+                      value={editStudentsCount}
+                      onChange={(e) => setEditStudentsCount(Number(e.target.value))}
+                      className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#171326] mb-1">
+                      Estimasi Nilai Layanan Gratis (Rp — jika berbayar)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50000}
+                      disabled={!canVerify}
+                      value={editEstimatedValueIdr}
+                      onChange={(e) => setEditEstimatedValueIdr(Number(e.target.value))}
+                      className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm font-mono-num"
+                    />
+                    <p className="text-[11px] text-[#5B21B6] mt-1 font-mono-num">
+                      Setara {formatRupiah(editEstimatedValueIdr)} · 100% Gratis bagi warga
+                    </p>
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#171326] mb-1">Kepuasan Masyarakat (0–5)</label>
@@ -1366,6 +1659,108 @@ export function ProjectsWorkspace({
                 placeholder={activeDeptPreset.sampleIndicator}
                 className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm"
               />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-[#171326] mb-1">
+                Estimasi Nilai Ekonomi Layanan Gratis (Rp — diibaratkan jika masyarakat membayar komersial)
+              </label>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <input
+                  type="number"
+                  min={0}
+                  step={50000}
+                  value={formEstimatedValueIdr}
+                  onChange={(e) => setFormEstimatedValueIdr(Number(e.target.value))}
+                  className="w-full sm:w-64 min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm font-mono-num"
+                />
+                <span className="text-xs text-[#57506B]">
+                  Setara <strong className="text-[#5B21B6] font-mono-num">{formatRupiah(formEstimatedValueIdr)}</strong> · Diberikan 100% gratis kepada masyarakat
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* 2–5 Murid + 1 Guru Pembimbing Group Builder */}
+          <div className="rounded-xl border border-[#E8E4F3] bg-[#FAF9FE] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-[#171326]">
+                  Anggota Kelompok MOVE ({1 + formExtraMembers.length} / 5 Murid · 1 Guru Pembimbing)
+                </h3>
+                <p className="text-[11px] text-[#57506B]">
+                  Ketua otomatis: <strong>{profile.displayName}</strong>. Tambahkan 1 hingga 4 rekan murid (total 2–5 murid per kelompok).
+                </p>
+              </div>
+              {formExtraMembers.length < 4 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormExtraMembers((prev) => [
+                      ...prev,
+                      { name: '', nis: '', roleInTeam: 'Anggota Teknis' },
+                    ])
+                  }
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-[#DCD6EE] hover:border-[#5B21B6] rounded-lg text-xs font-semibold text-[#5B21B6] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Murid</span>
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              {formExtraMembers.map((member, idx) => (
+                <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <input
+                    type="text"
+                    required
+                    value={member.name}
+                    onChange={(e) =>
+                      setFormExtraMembers((prev) =>
+                        prev.map((m, i) => (i === idx ? { ...m, name: e.target.value } : m))
+                      )
+                    }
+                    placeholder={`Nama Murid ke-${idx + 2} (wajib)`}
+                    className="sm:col-span-5 min-h-[38px] rounded-lg border border-[#DCD6EE] bg-white px-3 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={member.nis}
+                    onChange={(e) =>
+                      setFormExtraMembers((prev) =>
+                        prev.map((m, i) => (i === idx ? { ...m, nis: e.target.value } : m))
+                      )
+                    }
+                    placeholder="NIS"
+                    className="sm:col-span-3 min-h-[38px] rounded-lg border border-[#DCD6EE] bg-white px-3 text-xs font-mono-num"
+                  />
+                  <input
+                    type="text"
+                    value={member.roleInTeam}
+                    onChange={(e) =>
+                      setFormExtraMembers((prev) =>
+                        prev.map((m, i) => (i === idx ? { ...m, roleInTeam: e.target.value } : m))
+                      )
+                    }
+                    placeholder="Peran di kelompok"
+                    className="sm:col-span-3 min-h-[38px] rounded-lg border border-[#DCD6EE] bg-white px-3 text-xs"
+                  />
+                  <div className="sm:col-span-1 flex justify-end">
+                    {formExtraMembers.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label="Hapus anggota"
+                        onClick={() =>
+                          setFormExtraMembers((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="p-2 text-[#6B6380] hover:text-rose-700 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 

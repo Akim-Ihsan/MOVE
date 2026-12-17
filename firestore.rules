@@ -135,6 +135,7 @@ service cloud.firestore {
           'academicYear', 'semester', 'leaderUid', 'leaderName', 'supervisorUid', 'supervisorName',
           'partnerName', 'location', 'startDate', 'endDate', 'problemStatement', 'proposedSolution',
           'targetOutput', 'successIndicator', 'beneficiariesCount', 'servicesCount', 'productsCount',
+          'studentsCount', 'estimatedValueIdr',
           'satisfactionScore', 'isSustainable', 'status', 'coverImage', 'memberUids',
           'investigationStatus', 'actionStatus', 'reflectionStatus', 'demonstrationStatus',
           'createdBy', 'createdAt', 'updatedAt'
@@ -162,6 +163,8 @@ service cloud.firestore {
         && data.beneficiariesCount is number && data.beneficiariesCount >= 0 && data.beneficiariesCount <= 100000
         && data.servicesCount is number && data.servicesCount >= 0 && data.servicesCount <= 100000
         && data.productsCount is number && data.productsCount >= 0 && data.productsCount <= 100000
+        && (!('studentsCount' in data) || (data.studentsCount is number && data.studentsCount >= 1 && data.studentsCount <= 12))
+        && (!('estimatedValueIdr' in data) || (data.estimatedValueIdr is number && data.estimatedValueIdr >= 0 && data.estimatedValueIdr <= 1000000000))
         && data.satisfactionScore is number && data.satisfactionScore >= 0 && data.satisfactionScore <= 5
         && data.isSustainable is bool
         && data.status is string && data.status in ['draft', 'submitted', 'revision', 'approved', 'in_progress', 'monitoring', 'completed', 'verified', 'published', 'rejected']
@@ -192,13 +195,15 @@ service cloud.firestore {
 
     function isValidPhaseRecord(data) {
       return data.keys().hasAll(['projectId', 'phase', 'summary', 'details', 'findings', 'evidenceNote', 'status', 'teacherFeedback', 'verifiedBy', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['projectId', 'phase', 'summary', 'details', 'findings', 'evidenceNote', 'status', 'teacherFeedback', 'verifiedBy', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['projectId', 'phase', 'summary', 'details', 'findings', 'evidenceNote', 'photoPreview', 'photoTag', 'status', 'teacherFeedback', 'verifiedBy', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
         && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
         && data.phase is string && data.phase in ['investigation', 'action', 'reflection', 'demonstration']
         && data.summary is string && data.summary.size() >= 4 && data.summary.size() <= 800
         && data.details is string && data.details.size() <= 2000
         && data.findings is string && data.findings.size() <= 1000
         && data.evidenceNote is string && data.evidenceNote.size() <= 500
+        && (!('photoPreview' in data) || (data.photoPreview is string && data.photoPreview.size() <= 220000))
+        && (!('photoTag' in data) || (data.photoTag is string && data.photoTag in ['', 'investigation', 'action', 'reflection', 'demonstration']))
         && data.status is string && data.status in ['draft', 'submitted', 'revision', 'verified']
         && data.teacherFeedback is string && data.teacherFeedback.size() <= 600
         && data.verifiedBy is string && data.verifiedBy.size() <= 120
@@ -308,11 +313,102 @@ service cloud.firestore {
         && data.excerpt is string && data.excerpt.size() <= 400
         && data.body is string && data.body.size() <= 3000
         && data.category is string && data.category.size() <= 80
-        && data.imageUrl is string && data.imageUrl.size() <= 300
+        && data.imageUrl is string && data.imageUrl.size() <= 220000
         && data.authorName is string && data.authorName.size() <= 120
         && data.eventDate is string && data.eventDate.size() <= 20
         && data.published is bool
         && data.featured is bool
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalConfig(data) {
+      return data.keys().hasAll([
+          'heroEyebrow', 'heroLine1', 'heroLine2', 'heroLine3', 'heroDescription', 'heroBadge', 'heroImage',
+          'aboutHeading', 'aboutParagraph1', 'aboutParagraph2', 'aboutQuote', 'aboutImage',
+          'hubName', 'hubShortLabel', 'hubBadgeLabel', 'hubAddress', 'hubLat', 'hubLng',
+          'activeDepartments', 'stagesJson', 'partnerSchoolsJson',
+          'footerTagline', 'footerCopyright', 'allowPublicRequests', 'serviceRecordsSeeded',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'heroEyebrow', 'heroLine1', 'heroLine2', 'heroLine3', 'heroDescription', 'heroBadge', 'heroImage',
+          'aboutHeading', 'aboutParagraph1', 'aboutParagraph2', 'aboutQuote', 'aboutImage',
+          'hubName', 'hubShortLabel', 'hubBadgeLabel', 'hubAddress', 'hubLat', 'hubLng',
+          'activeDepartments', 'stagesJson', 'partnerSchoolsJson',
+          'footerTagline', 'footerCopyright', 'allowPublicRequests', 'serviceRecordsSeeded',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.heroEyebrow is string && data.heroEyebrow.size() <= 120
+        && data.heroLine1 is string && data.heroLine1.size() <= 60
+        && data.heroLine2 is string && data.heroLine2.size() <= 60
+        && data.heroLine3 is string && data.heroLine3.size() <= 60
+        && data.heroDescription is string && data.heroDescription.size() <= 500
+        && data.heroBadge is string && data.heroBadge.size() <= 120
+        && data.heroImage is string && data.heroImage.size() <= 220000
+        && data.aboutHeading is string && data.aboutHeading.size() <= 180
+        && data.aboutParagraph1 is string && data.aboutParagraph1.size() <= 1000
+        && data.aboutParagraph2 is string && data.aboutParagraph2.size() <= 1000
+        && data.aboutQuote is string && data.aboutQuote.size() <= 400
+        && data.aboutImage is string && data.aboutImage.size() <= 220000
+        && data.hubName is string && data.hubName.size() <= 120
+        && data.hubShortLabel is string && data.hubShortLabel.size() <= 40
+        && data.hubBadgeLabel is string && data.hubBadgeLabel.size() <= 40
+        && data.hubAddress is string && data.hubAddress.size() <= 240
+        && data.hubLat is number && data.hubLat >= -90 && data.hubLat <= 90
+        && data.hubLng is number && data.hubLng >= -180 && data.hubLng <= 180
+        && data.activeDepartments is list && data.activeDepartments.size() <= 8
+        && (data.activeDepartments.size() == 0 || data.activeDepartments[0] is string)
+        && data.stagesJson is string && data.stagesJson.size() <= 10000
+        && data.partnerSchoolsJson is string && data.partnerSchoolsJson.size() <= 10000
+        && data.footerTagline is string && data.footerTagline.size() <= 160
+        && data.footerCopyright is string && data.footerCopyright.size() <= 160
+        && data.allowPublicRequests is bool
+        && data.serviceRecordsSeeded is bool
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServiceRecord(data) {
+      return data.keys().hasAll([
+          'departmentCode', 'groupNumber', 'groupLabel', 'students', 'dateIso', 'dateLabel',
+          'customerName', 'occupation', 'vehicleType', 'plateNumber', 'serviceSummary',
+          'address', 'villageShort', 'latitude', 'longitude', 'checkpointCount',
+          'serviceFeeIdr', 'partsCostIdr', 'totalValueIdr', 'storyId', 'photoUrl', 'notes',
+          'published', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'departmentCode', 'groupNumber', 'groupLabel', 'students', 'dateIso', 'dateLabel',
+          'customerName', 'occupation', 'vehicleType', 'plateNumber', 'serviceSummary',
+          'address', 'villageShort', 'latitude', 'longitude', 'checkpointCount',
+          'serviceFeeIdr', 'partsCostIdr', 'totalValueIdr', 'storyId', 'photoUrl', 'notes',
+          'published', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.departmentCode is string && data.departmentCode.size() >= 2 && data.departmentCode.size() <= 32
+        && data.groupNumber is number && data.groupNumber >= 1 && data.groupNumber <= 50
+        && data.groupLabel is string && data.groupLabel.size() <= 60
+        && data.students is list && data.students.size() <= 8
+        && (data.students.size() == 0 || data.students[0] is string)
+        && data.dateIso is string && data.dateIso.size() <= 20
+        && data.dateLabel is string && data.dateLabel.size() <= 40
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120
+        && data.occupation is string && data.occupation.size() <= 80
+        && data.vehicleType is string && data.vehicleType.size() <= 120
+        && data.plateNumber is string && data.plateNumber.size() <= 40
+        && data.serviceSummary is string && data.serviceSummary.size() <= 240
+        && data.address is string && data.address.size() <= 240
+        && data.villageShort is string && data.villageShort.size() <= 120
+        && data.latitude is number && data.latitude >= -90 && data.latitude <= 90
+        && data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+        && data.checkpointCount is number && data.checkpointCount >= 0 && data.checkpointCount <= 20
+        && data.serviceFeeIdr is number && data.serviceFeeIdr >= 0 && data.serviceFeeIdr <= 50000000
+        && data.partsCostIdr is number && data.partsCostIdr >= 0 && data.partsCostIdr <= 50000000
+        && data.totalValueIdr is number && data.totalValueIdr >= 0 && data.totalValueIdr <= 100000000
+        && data.storyId is string && data.storyId.size() <= 128
+        && data.photoUrl is string && data.photoUrl.size() <= 220000
+        && data.notes is string && data.notes.size() <= 1000
+        && data.published is bool
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -482,7 +578,8 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'supervisorUid', 'supervisorName',
               'investigationStatus', 'actionStatus', 'reflectionStatus', 'demonstrationStatus',
-              'beneficiariesCount', 'servicesCount', 'productsCount', 'satisfactionScore', 'isSustainable',
+              'beneficiariesCount', 'servicesCount', 'productsCount', 'studentsCount', 'estimatedValueIdr',
+              'satisfactionScore', 'isSustainable',
               'updatedAt'
             ])
           )
@@ -495,7 +592,8 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'category', 'partnerName', 'location', 'startDate', 'endDate',
               'problemStatement', 'proposedSolution', 'targetOutput', 'successIndicator',
-              'beneficiariesCount', 'servicesCount', 'productsCount', 'coverImage', 'memberUids',
+              'beneficiariesCount', 'servicesCount', 'productsCount', 'studentsCount', 'estimatedValueIdr',
+              'coverImage', 'memberUids',
               'status', 'investigationStatus', 'actionStatus', 'reflectionStatus', 'demonstrationStatus',
               'updatedAt'
             ])
@@ -550,10 +648,10 @@ service cloud.firestore {
       // Subcollection: Four MOVE Phase Records
       match /phase_records/{phaseId} {
         allow get: if isValidId(projectId) && isValidId(phaseId) && (
-          isParentMember() || isStaff() || (parentProjectExists() && parentProject().status == 'published')
+          isParentMember() || isStaff() || (parentProjectExists() && parentProject().status in ['verified', 'published'])
         );
         allow list: if isValidId(projectId) && (
-          isParentMember() || isStaff() || (parentProjectExists() && parentProject().status == 'published')
+          isParentMember() || isStaff() || (parentProjectExists() && parentProject().status in ['verified', 'published'])
         );
         allow create: if isValidId(projectId) && isValidId(phaseId) && isVerified()
           && isValidPhaseRecord(incoming())
@@ -587,7 +685,7 @@ service cloud.firestore {
               && existing().status != 'verified'
               && incoming().status in ['draft', 'submitted']
               && incoming().verifiedBy == existing().verifiedBy
-              && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'details', 'findings', 'evidenceNote', 'status', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'details', 'findings', 'evidenceNote', 'photoPreview', 'photoTag', 'status', 'updatedAt'])
             )
           );
         allow delete: if isValidId(projectId) && isValidId(phaseId) && isAdmin();
@@ -690,11 +788,19 @@ service cloud.firestore {
       allow list: if resource.data.status == 'completed'
         || isStaff()
         || (isSignedIn() && resource.data.requesterUid == request.auth.uid);
-      allow create: if isValidId(requestId) && isVerified() && isValidCommunityRequest(incoming())
-        && incoming().requesterUid == request.auth.uid
+      allow create: if isValidId(requestId) && isValidCommunityRequest(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (isAdmin() || incoming().status == 'pending');
+        && (
+          (isVerified() && incoming().requesterUid == request.auth.uid && (isAdmin() || incoming().status == 'pending'))
+          || (
+            request.auth == null
+            && incoming().requesterUid == 'public_guest'
+            && incoming().status == 'pending'
+            && incoming().rating == 0
+            && incoming().testimonial == ''
+          )
+        );
       allow update: if isValidId(requestId) && isVerified() && isValidCommunityRequest(incoming())
         && incoming().requesterUid == existing().requesterUid
         && incoming().createdAt == existing().createdAt
@@ -727,7 +833,50 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['contentType', 'title', 'excerpt', 'body', 'category', 'imageUrl', 'authorName', 'eventDate', 'published', 'featured', 'updatedAt']);
-      allow delete: if isValidId(contentId) && isAdmin();
+      allow delete: if isValidId(contentId) && isLeadership();
+    }
+
+    // ==================== PUBLIC PORTAL CONFIGURATION ====================
+    match /portal_config/{configId} {
+      allow get: if isValidId(configId) && (configId == 'public_home' || isLeadership());
+      allow list: if isLeadership();
+      allow create: if isValidId(configId) && isLeadership() && isValidPortalConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && isLeadership() && isValidPortalConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'heroEyebrow', 'heroLine1', 'heroLine2', 'heroLine3', 'heroDescription', 'heroBadge', 'heroImage',
+          'aboutHeading', 'aboutParagraph1', 'aboutParagraph2', 'aboutQuote', 'aboutImage',
+          'hubName', 'hubShortLabel', 'hubBadgeLabel', 'hubAddress', 'hubLat', 'hubLng',
+          'activeDepartments', 'stagesJson', 'partnerSchoolsJson',
+          'footerTagline', 'footerCopyright', 'allowPublicRequests', 'serviceRecordsSeeded',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    // ==================== LIVE FIELD SERVICE RECORDS (PUBLIC MAP & STATS) ====================
+    match /service_records/{recordId} {
+      allow get: if isValidId(recordId) && (existing().published == true || isStaff());
+      allow list: if resource.data.published == true || isStaff();
+      allow create: if isValidId(recordId) && isStaff() && isValidServiceRecord(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(recordId) && isStaff() && isValidServiceRecord(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'departmentCode', 'groupNumber', 'groupLabel', 'students', 'dateIso', 'dateLabel',
+          'customerName', 'occupation', 'vehicleType', 'plateNumber', 'serviceSummary',
+          'address', 'villageShort', 'latitude', 'longitude', 'checkpointCount',
+          'serviceFeeIdr', 'partsCostIdr', 'totalValueIdr', 'storyId', 'photoUrl', 'notes',
+          'published', 'updatedAt'
+        ]);
+      allow delete: if isValidId(recordId) && (isLeadership() || (isStaff() && existing().createdBy == request.auth.uid));
     }
 
     // ==================== AUDIT LOGS (APPEND-ONLY) ====================

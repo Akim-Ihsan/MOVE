@@ -15,6 +15,7 @@ import {
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  DEPARTMENT_ESTIMATED_RATE_IDR,
   GENERATED_ASSETS,
   MovePhase,
   ProjectStatus,
@@ -23,17 +24,24 @@ import {
   type AuditLog,
   type CmsContent,
   type CommunityRequest,
+  type FieldServiceRecord,
   type MasterItem,
   type MoveProgram,
   type MoveProject,
   type PhaseRecord,
   type PhaseRecordStatus,
   type PhaseStatus,
+  type PortalConfig,
   type ProjectAssessment,
   type ProjectJournal,
   type ProjectMember,
   type UserProfile,
 } from '../types/move';
+import {
+  DEFAULT_PORTAL_CONFIG,
+  buildBaselineFieldServiceRecords,
+  formatIndonesianDateLabel,
+} from '../data/portalDefaults';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'ihsan.nurkhakim@gmail.com';
 
@@ -174,6 +182,32 @@ const LEGACY_DEPT_IDS = new Set([
   'mst_category_digital',
 ]);
 
+// Legacy dummy seed IDs excluded so live statistics and listings strictly reflect real field data
+const LEGACY_DUMMY_PROJECT_IDS = new Set([
+  'proj_move_2026_01',
+  'proj_move_2026_02',
+  'proj_move_2026_03',
+  'proj_move_2026_04',
+]);
+
+const LEGACY_DUMMY_PROGRAM_IDS = new Set([
+  'prog_jaringan_desa',
+  'prog_umkm_syariah_arsip',
+  'prog_listrik_aman',
+  'prog_umkm_digital',
+]);
+
+const LEGACY_DUMMY_REQUEST_IDS = new Set([
+  'req_desa_sareng',
+  'req_umkm_keripik',
+]);
+
+const LEGACY_DUMMY_CMS_IDS = new Set([
+  'cms_news_01',
+  'cms_ach_01',
+  'cms_res_01',
+]);
+
 function normalizeLegacyImage(url: string, fallback: string): string {
   if (!url) return fallback;
   if (url.includes('showcase_electrical_install')) return GENERATED_ASSETS.automotive;
@@ -260,10 +294,19 @@ function normalizeProject(p: MoveProject): MoveProject {
     .replace(/\bPPLG\b/g, 'MP')
     .replace(/\bTITL\b/g, 'AK')
     .replace(/\bAKL\b/g, 'AK');
+  const ratePerUnit = DEPARTMENT_ESTIMATED_RATE_IDR[mappedDept] || 150000;
+  const fallbackStudents = Math.max(2, Math.min(5, p.memberUids?.length || 3));
+  const fallbackEstimatedValue = Math.max(1, p.servicesCount || p.beneficiariesCount || 1) * ratePerUnit;
+
   return {
     ...p,
     departmentCode: mappedDept,
     className: mappedClass,
+    studentsCount: typeof p.studentsCount === 'number' && p.studentsCount >= 1 ? p.studentsCount : fallbackStudents,
+    estimatedValueIdr:
+      typeof p.estimatedValueIdr === 'number' && p.estimatedValueIdr >= 0
+        ? p.estimatedValueIdr
+        : fallbackEstimatedValue,
     coverImage: normalizeLegacyImage(p.coverImage, GENERATED_ASSETS.hero),
   };
 }
@@ -312,52 +355,104 @@ function normalizeMasterItems(items: MasterItem[]): MasterItem[] {
   return [...officialDepts.filter((d) => !existingIds.has(d.id)), ...cleaned];
 }
 
+async function fetchPortalConfigSafe(): Promise<PortalConfig> {
+  try {
+    const snap = await getDoc(doc(db, 'portal_config', 'public_home'));
+    if (snap.exists()) {
+      return {
+        ...DEFAULT_PORTAL_CONFIG,
+        ...(snap.data() as Partial<PortalConfig>),
+        id: snap.id,
+      };
+    }
+  } catch (err) {
+    console.error('Portal config load fallback:', err);
+  }
+  return DEFAULT_PORTAL_CONFIG;
+}
+
+async function fetchServiceRecordsSafe(includeDrafts: boolean): Promise<FieldServiceRecord[]> {
+  try {
+    const q = includeDrafts
+      ? query(collection(db, 'service_records'), limit(200))
+      : query(collection(db, 'service_records'), where('published', '==', true), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<FieldServiceRecord, 'id'>) }))
+      .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
+  } catch (err) {
+    console.error('Service records load fallback:', err);
+    return [];
+  }
+}
+
 export async function fetchPublicCatalog(): Promise<{
   projects: MoveProject[];
   programs: MoveProgram[];
   cmsContents: CmsContent[];
   masterItems: MasterItem[];
   testimonials: CommunityRequest[];
+  portalConfig: PortalConfig;
+  serviceRecords: FieldServiceRecord[];
 }> {
-  const [publishedProjs, verifiedProjs, programs, cmsContents, masterItems, completedReqs] =
-    await Promise.all([
-      safeList<MoveProject>(
-        'projects',
-        query(collection(db, 'projects'), where('status', '==', 'published'), limit(30))
-      ),
-      safeList<MoveProject>(
-        'projects',
-        query(collection(db, 'projects'), where('status', '==', 'verified'), limit(30))
-      ),
-      safeList<MoveProgram>(
-        'programs',
-        query(collection(db, 'programs'), where('status', '==', 'active'), limit(30))
-      ),
-      safeList<CmsContent>(
-        'cms_contents',
-        query(collection(db, 'cms_contents'), where('published', '==', true), limit(40))
-      ),
-      safeList<MasterItem>(
-        'master_items',
-        query(collection(db, 'master_items'), where('active', '==', true), limit(80))
-      ),
-      safeList<CommunityRequest>(
-        'community_requests',
-        query(collection(db, 'community_requests'), where('status', '==', 'completed'), limit(20))
-      ),
-    ]);
+  const [
+    publishedProjs,
+    verifiedProjs,
+    programs,
+    cmsContents,
+    masterItems,
+    completedReqs,
+    portalConfig,
+    serviceRecords,
+  ] = await Promise.all([
+    safeList<MoveProject>(
+      'projects',
+      query(collection(db, 'projects'), where('status', '==', 'published'), limit(30))
+    ),
+    safeList<MoveProject>(
+      'projects',
+      query(collection(db, 'projects'), where('status', '==', 'verified'), limit(30))
+    ),
+    safeList<MoveProgram>(
+      'programs',
+      query(collection(db, 'programs'), where('status', '==', 'active'), limit(30))
+    ),
+    safeList<CmsContent>(
+      'cms_contents',
+      query(collection(db, 'cms_contents'), where('published', '==', true), limit(40))
+    ),
+    safeList<MasterItem>(
+      'master_items',
+      query(collection(db, 'master_items'), where('active', '==', true), limit(80))
+    ),
+    safeList<CommunityRequest>(
+      'community_requests',
+      query(collection(db, 'community_requests'), where('status', '==', 'completed'), limit(20))
+    ),
+    fetchPortalConfigSafe(),
+    fetchServiceRecordsSafe(false),
+  ]);
 
   const projectMap = new Map<string, MoveProject>();
   for (const p of [...publishedProjs, ...verifiedProjs]) {
+    if (LEGACY_DUMMY_PROJECT_IDS.has(p.id)) continue;
     projectMap.set(p.id, normalizeProject(p));
   }
 
   return {
     projects: Array.from(projectMap.values()),
-    programs: programs.map(normalizeProgram),
-    cmsContents: cmsContents.map(normalizeCmsItem),
+    programs: programs
+      .filter((pr) => !LEGACY_DUMMY_PROGRAM_IDS.has(pr.id))
+      .map(normalizeProgram),
+    cmsContents: cmsContents
+      .filter((c) => !LEGACY_DUMMY_CMS_IDS.has(c.id))
+      .map(normalizeCmsItem),
     masterItems: normalizeMasterItems(masterItems),
-    testimonials: completedReqs.filter((r) => r.rating > 0),
+    testimonials: completedReqs.filter(
+      (r) => !LEGACY_DUMMY_REQUEST_IDS.has(r.id) && r.rating > 0
+    ),
+    portalConfig,
+    serviceRecords,
   };
 }
 
@@ -369,6 +464,8 @@ export async function fetchWorkspaceData(profile: UserProfile): Promise<{
   requests: CommunityRequest[];
   users: UserProfile[];
   auditLogs: AuditLog[];
+  portalConfig: PortalConfig;
+  serviceRecords: FieldServiceRecord[];
 }> {
   const isStaff = [
     UserRole.SUPER_ADMIN,
@@ -451,25 +548,44 @@ export async function fetchWorkspaceData(profile: UserProfile): Promise<{
       )
     : Promise.resolve([]);
 
-  const [projects, programs, masterItems, cmsContents, requests, users, auditLogs] =
-    await Promise.all([
-      projectsPromise,
-      programsPromise,
-      masterPromise,
-      cmsPromise,
-      requestsPromise,
-      usersPromise,
-      auditPromise,
-    ]);
-
-  return {
-    projects: projects.map(normalizeProject),
-    programs: programs.map(normalizeProgram),
-    masterItems: normalizeMasterItems(masterItems),
-    cmsContents: cmsContents.map(normalizeCmsItem),
+  const [
+    projects,
+    programs,
+    masterItems,
+    cmsContents,
     requests,
     users,
     auditLogs,
+    portalConfig,
+    serviceRecords,
+  ] = await Promise.all([
+    projectsPromise,
+    programsPromise,
+    masterPromise,
+    cmsPromise,
+    requestsPromise,
+    usersPromise,
+    auditPromise,
+    fetchPortalConfigSafe(),
+    fetchServiceRecordsSafe(isStaff),
+  ]);
+
+  return {
+    projects: projects
+      .filter((p) => !LEGACY_DUMMY_PROJECT_IDS.has(p.id))
+      .map(normalizeProject),
+    programs: programs
+      .filter((pr) => !LEGACY_DUMMY_PROGRAM_IDS.has(pr.id))
+      .map(normalizeProgram),
+    masterItems: normalizeMasterItems(masterItems),
+    cmsContents: cmsContents
+      .filter((c) => !LEGACY_DUMMY_CMS_IDS.has(c.id))
+      .map(normalizeCmsItem),
+    requests: requests.filter((r) => !LEGACY_DUMMY_REQUEST_IDS.has(r.id)),
+    users,
+    auditLogs,
+    portalConfig,
+    serviceRecords,
   };
 }
 
@@ -645,10 +761,22 @@ export async function createProject(
     targetOutput: string;
     successIndicator: string;
     coverImage: string;
+    studentsCount?: number;
+    estimatedValueIdr?: number;
+    initialMembers?: Array<{ name: string; nis: string; roleInTeam: string }>;
   }
 ): Promise<string> {
   const id = slugId('proj');
   const projectNumber = `MOVE-${new Date().getFullYear()}-${String(Math.floor(100 + Math.random() * 900))}`;
+  const validExtraMembers = (input.initialMembers || [])
+    .filter((m) => m.name.trim().length >= 2)
+    .slice(0, 4);
+  const computedStudentsCount = Math.max(
+    2,
+    Math.min(5, input.studentsCount || Math.max(2, 1 + validExtraMembers.length))
+  );
+  const estimatedValueIdr = Math.max(0, Math.min(1000000000, Math.round(input.estimatedValueIdr || 0)));
+
   try {
     await setDoc(doc(db, 'projects', id), {
       projectNumber,
@@ -674,6 +802,8 @@ export async function createProject(
       beneficiariesCount: 0,
       servicesCount: 0,
       productsCount: 0,
+      studentsCount: computedStudentsCount,
+      estimatedValueIdr,
       satisfactionScore: 0,
       isSustainable: false,
       status: ProjectStatus.SUBMITTED,
@@ -693,11 +823,24 @@ export async function createProject(
       name: actor.displayName.slice(0, 120),
       nis: actor.nisNip.slice(0, 40),
       className: input.className.slice(0, 32),
-      roleInTeam: 'Ketua Tim',
-      contributionSummary: 'Pengusul proyek dan koordinator pelaksanaan.',
+      roleInTeam: 'Ketua Kelompok',
+      contributionSummary: 'Pengusul proyek dan koordinator pelaksanaan 4 tahapan MOVE.',
       addedBy: actor.uid,
       createdAt: serverTimestamp(),
     });
+    for (const extra of validExtraMembers) {
+      await setDoc(doc(db, 'projects', id, 'members', slugId('mem')), {
+        projectId: id,
+        uid: slugId('stu'),
+        name: extra.name.trim().slice(0, 120),
+        nis: extra.nis.trim().slice(0, 40),
+        className: input.className.slice(0, 32),
+        roleInTeam: (extra.roleInTeam || 'Anggota Kelompok').trim().slice(0, 80),
+        contributionSummary: 'Anggota kelompok MOVE (2–5 murid + 1 guru pembimbing).',
+        addedBy: actor.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
     await logAudit(actor, 'CREATE_PROJECT', 'projects', id, `Ajukan proyek ${projectNumber}: ${input.title}`);
     return id;
   } catch (err) {
@@ -713,6 +856,8 @@ export async function updateProjectStatusAndImpact(
     beneficiariesCount?: number;
     servicesCount?: number;
     productsCount?: number;
+    studentsCount?: number;
+    estimatedValueIdr?: number;
     satisfactionScore?: number;
     isSustainable?: boolean;
   }
@@ -726,6 +871,12 @@ export async function updateProjectStatusAndImpact(
     if (typeof updates.beneficiariesCount === 'number') payload.beneficiariesCount = updates.beneficiariesCount;
     if (typeof updates.servicesCount === 'number') payload.servicesCount = updates.servicesCount;
     if (typeof updates.productsCount === 'number') payload.productsCount = updates.productsCount;
+    if (typeof updates.studentsCount === 'number') {
+      payload.studentsCount = Math.max(1, Math.min(12, Math.round(updates.studentsCount)));
+    }
+    if (typeof updates.estimatedValueIdr === 'number') {
+      payload.estimatedValueIdr = Math.max(0, Math.min(1000000000, Math.round(updates.estimatedValueIdr)));
+    }
     if (typeof updates.satisfactionScore === 'number') payload.satisfactionScore = updates.satisfactionScore;
     if (typeof updates.isSustainable === 'boolean') payload.isSustainable = updates.isSustainable;
 
@@ -767,7 +918,14 @@ export async function upsertPhaseRecord(
   projectId: string,
   phase: MovePhase,
   existingRecord: PhaseRecord | undefined,
-  input: { summary: string; details: string; findings: string; evidenceNote: string }
+  input: {
+    summary: string;
+    details: string;
+    findings: string;
+    evidenceNote: string;
+    photoPreview?: string;
+    photoTag?: MovePhase | '';
+  }
 ): Promise<void> {
   const phaseId = existingRecord?.id || `phase_${phase}`;
   const path = `projects/${projectId}/phase_records/${phaseId}`;
@@ -776,6 +934,9 @@ export async function upsertPhaseRecord(
     | 'actionStatus'
     | 'reflectionStatus'
     | 'demonstrationStatus';
+  const safePhoto = (input.photoPreview ?? existingRecord?.photoPreview ?? '').slice(0, 215000);
+  const safeTag: MovePhase | '' = input.photoTag ?? existingRecord?.photoTag ?? phase;
+
   try {
     if (existingRecord) {
       await updateDoc(doc(db, 'projects', projectId, 'phase_records', phaseId), {
@@ -783,6 +944,8 @@ export async function upsertPhaseRecord(
         details: input.details.trim().slice(0, 2000),
         findings: input.findings.trim().slice(0, 1000),
         evidenceNote: input.evidenceNote.trim().slice(0, 500),
+        photoPreview: safePhoto,
+        photoTag: safeTag,
         status: 'submitted' as PhaseRecordStatus,
         updatedAt: serverTimestamp(),
       });
@@ -794,6 +957,8 @@ export async function upsertPhaseRecord(
         details: input.details.trim().slice(0, 2000),
         findings: input.findings.trim().slice(0, 1000),
         evidenceNote: input.evidenceNote.trim().slice(0, 500),
+        photoPreview: safePhoto,
+        photoTag: safeTag,
         status: 'submitted' as PhaseRecordStatus,
         teacherFeedback: '',
         verifiedBy: '',
@@ -807,7 +972,7 @@ export async function upsertPhaseRecord(
       [phaseField]: 'submitted' as PhaseStatus,
       updatedAt: serverTimestamp(),
     });
-    await logAudit(actor, 'SUBMIT_PHASE', path, phaseId, `Kirim laporan fase ${phase}`);
+    await logAudit(actor, 'SUBMIT_PHASE', path, phaseId, `Kirim laporan fase ${phase} (tag: ${safeTag || phase})`);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -1028,6 +1193,44 @@ export async function createCommunityRequest(
   }
 }
 
+export async function createPublicCommunityRequest(
+  actor: UserProfile | null,
+  input: {
+    partnerName: string;
+    organizationType: string;
+    departmentCode: string;
+    serviceCategory: string;
+    location: string;
+    description: string;
+    urgency: 'normal' | 'prioritas';
+  }
+): Promise<string> {
+  if (actor) {
+    return createCommunityRequest(actor, input);
+  }
+  const id = slugId('pubreq');
+  try {
+    await setDoc(doc(db, 'community_requests', id), {
+      requesterUid: 'public_guest',
+      partnerName: input.partnerName.trim().slice(0, 140),
+      organizationType: input.organizationType.trim().slice(0, 80),
+      departmentCode: input.departmentCode.slice(0, 32),
+      serviceCategory: input.serviceCategory.trim().slice(0, 100),
+      location: input.location.trim().slice(0, 180),
+      description: input.description.trim().slice(0, 1000),
+      urgency: input.urgency,
+      status: 'pending',
+      rating: 0,
+      testimonial: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `community_requests/${id}`);
+  }
+}
+
 export async function updateCommunityRequestStatus(
   actor: UserProfile,
   requestId: string,
@@ -1074,7 +1277,7 @@ export async function createCmsContent(
       excerpt: input.excerpt.trim().slice(0, 400),
       body: input.body.trim().slice(0, 3000),
       category: input.category.trim().slice(0, 80),
-      imageUrl: input.imageUrl.trim().slice(0, 300),
+      imageUrl: input.imageUrl.trim().slice(0, 220000),
       authorName: input.authorName.trim().slice(0, 120),
       eventDate: input.eventDate.slice(0, 20),
       published: input.published,
@@ -1087,6 +1290,40 @@ export async function createCmsContent(
     return id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `cms_contents/${id}`);
+  }
+}
+
+export async function updateCmsContent(
+  actor: UserProfile,
+  contentId: string,
+  input: Omit<CmsContent, 'id' | 'createdBy'>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'cms_contents', contentId), {
+      contentType: input.contentType,
+      title: input.title.trim().slice(0, 180),
+      excerpt: input.excerpt.trim().slice(0, 400),
+      body: input.body.trim().slice(0, 3000),
+      category: input.category.trim().slice(0, 80),
+      imageUrl: input.imageUrl.trim().slice(0, 220000),
+      authorName: input.authorName.trim().slice(0, 120),
+      eventDate: input.eventDate.slice(0, 20),
+      published: input.published,
+      featured: input.featured,
+      updatedAt: serverTimestamp(),
+    });
+    await logAudit(actor, 'UPDATE_CMS', 'cms_contents', contentId, `Edit konten CMS: ${input.title}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `cms_contents/${contentId}`);
+  }
+}
+
+export async function deleteCmsContent(actor: UserProfile, contentId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'cms_contents', contentId));
+    await logAudit(actor, 'DELETE_CMS', 'cms_contents', contentId, `Hapus konten CMS ${contentId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `cms_contents/${contentId}`);
   }
 }
 
@@ -1104,6 +1341,232 @@ export async function toggleCmsPublished(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `cms_contents/${contentId}`);
   }
+}
+
+// ==================== LIVE PUBLIC PORTAL CONFIG & FIELD SERVICE RECORDS ====================
+
+export async function savePortalConfig(
+  actor: UserProfile,
+  config: Omit<PortalConfig, 'id' | 'updatedBy'>
+): Promise<void> {
+  const path = 'portal_config/public_home';
+  try {
+    await setDoc(doc(db, 'portal_config', 'public_home'), {
+      heroEyebrow: config.heroEyebrow.trim().slice(0, 120),
+      heroLine1: config.heroLine1.trim().slice(0, 60),
+      heroLine2: config.heroLine2.trim().slice(0, 60),
+      heroLine3: config.heroLine3.trim().slice(0, 60),
+      heroDescription: config.heroDescription.trim().slice(0, 500),
+      heroBadge: config.heroBadge.trim().slice(0, 120),
+      heroImage: config.heroImage.trim().slice(0, 220000),
+      aboutHeading: config.aboutHeading.trim().slice(0, 180),
+      aboutParagraph1: config.aboutParagraph1.trim().slice(0, 1000),
+      aboutParagraph2: config.aboutParagraph2.trim().slice(0, 1000),
+      aboutQuote: config.aboutQuote.trim().slice(0, 400),
+      aboutImage: config.aboutImage.trim().slice(0, 220000),
+      hubName: config.hubName.trim().slice(0, 120),
+      hubShortLabel: config.hubShortLabel.trim().slice(0, 40),
+      hubBadgeLabel: config.hubBadgeLabel.trim().slice(0, 40),
+      hubAddress: config.hubAddress.trim().slice(0, 240),
+      hubLat: Math.max(-90, Math.min(90, Number(config.hubLat) || -7.696375)),
+      hubLng: Math.max(-180, Math.min(180, Number(config.hubLng) || 111.517137)),
+      activeDepartments: config.activeDepartments.slice(0, 8),
+      stagesJson: config.stagesJson.slice(0, 10000),
+      partnerSchoolsJson: config.partnerSchoolsJson.slice(0, 10000),
+      footerTagline: config.footerTagline.trim().slice(0, 160),
+      footerCopyright: config.footerCopyright.trim().slice(0, 160),
+      allowPublicRequests: Boolean(config.allowPublicRequests),
+      serviceRecordsSeeded: Boolean(config.serviceRecordsSeeded),
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    await logAudit(
+      actor,
+      'UPDATE_PORTAL_CONFIG',
+      'portal_config',
+      'public_home',
+      'Memperbarui pengaturan tampilan Web Publik MOVE'
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function createFieldServiceRecord(
+  actor: UserProfile,
+  input: Omit<FieldServiceRecord, 'id' | 'createdBy' | 'dateLabel' | 'totalValueIdr'>
+): Promise<string> {
+  const id = slugId('srv');
+  const serviceFee = Math.max(0, Math.round(Number(input.serviceFeeIdr) || 0));
+  const partsCost = Math.max(0, Math.round(Number(input.partsCostIdr) || 0));
+  const totalValue = serviceFee + partsCost;
+  const studentsClean = input.students
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const dateIso = input.dateIso.trim().slice(0, 20) || new Date().toISOString().slice(0, 10);
+  const dateLabel = formatIndonesianDateLabel(dateIso).slice(0, 40);
+
+  try {
+    await setDoc(doc(db, 'service_records', id), {
+      departmentCode: (input.departmentCode || 'TSM').trim().slice(0, 32),
+      groupNumber: Math.max(1, Math.min(50, Math.round(Number(input.groupNumber) || 1))),
+      groupLabel: (input.groupLabel || `Kelompok ${input.groupNumber || 1}`).trim().slice(0, 60),
+      students: studentsClean,
+      dateIso,
+      dateLabel,
+      customerName: input.customerName.trim().slice(0, 120),
+      occupation: (input.occupation || 'Warga').trim().slice(0, 80),
+      vehicleType: input.vehicleType.trim().slice(0, 120),
+      plateNumber: input.plateNumber.trim().slice(0, 40),
+      serviceSummary: input.serviceSummary.trim().slice(0, 240),
+      address: input.address.trim().slice(0, 240),
+      villageShort: input.villageShort.trim().slice(0, 120),
+      latitude: Math.max(-90, Math.min(90, Number(input.latitude) || -7.696375)),
+      longitude: Math.max(-180, Math.min(180, Number(input.longitude) || 111.517137)),
+      checkpointCount: Math.max(0, Math.min(20, Math.round(Number(input.checkpointCount) || 0))),
+      serviceFeeIdr: serviceFee,
+      partsCostIdr: partsCost,
+      totalValueIdr: totalValue,
+      storyId: (input.storyId || '').trim().slice(0, 128),
+      photoUrl: (input.photoUrl || '').trim().slice(0, 220000),
+      notes: (input.notes || '').trim().slice(0, 1000),
+      published: input.published,
+      createdBy: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await logAudit(
+      actor,
+      'CREATE_SERVICE_RECORD',
+      'service_records',
+      id,
+      `Input layanan ${input.departmentCode} (${input.customerName} · ${input.villageShort})`
+    );
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `service_records/${id}`);
+  }
+}
+
+export async function updateFieldServiceRecord(
+  actor: UserProfile,
+  recordId: string,
+  input: Omit<FieldServiceRecord, 'id' | 'createdBy' | 'dateLabel' | 'totalValueIdr'>
+): Promise<void> {
+  const serviceFee = Math.max(0, Math.round(Number(input.serviceFeeIdr) || 0));
+  const partsCost = Math.max(0, Math.round(Number(input.partsCostIdr) || 0));
+  const totalValue = serviceFee + partsCost;
+  const studentsClean = input.students
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const dateIso = input.dateIso.trim().slice(0, 20) || new Date().toISOString().slice(0, 10);
+  const dateLabel = formatIndonesianDateLabel(dateIso).slice(0, 40);
+
+  try {
+    await updateDoc(doc(db, 'service_records', recordId), {
+      departmentCode: (input.departmentCode || 'TSM').trim().slice(0, 32),
+      groupNumber: Math.max(1, Math.min(50, Math.round(Number(input.groupNumber) || 1))),
+      groupLabel: (input.groupLabel || `Kelompok ${input.groupNumber || 1}`).trim().slice(0, 60),
+      students: studentsClean,
+      dateIso,
+      dateLabel,
+      customerName: input.customerName.trim().slice(0, 120),
+      occupation: (input.occupation || 'Warga').trim().slice(0, 80),
+      vehicleType: input.vehicleType.trim().slice(0, 120),
+      plateNumber: input.plateNumber.trim().slice(0, 40),
+      serviceSummary: input.serviceSummary.trim().slice(0, 240),
+      address: input.address.trim().slice(0, 240),
+      villageShort: input.villageShort.trim().slice(0, 120),
+      latitude: Math.max(-90, Math.min(90, Number(input.latitude) || -7.696375)),
+      longitude: Math.max(-180, Math.min(180, Number(input.longitude) || 111.517137)),
+      checkpointCount: Math.max(0, Math.min(20, Math.round(Number(input.checkpointCount) || 0))),
+      serviceFeeIdr: serviceFee,
+      partsCostIdr: partsCost,
+      totalValueIdr: totalValue,
+      storyId: (input.storyId || '').trim().slice(0, 128),
+      photoUrl: (input.photoUrl || '').trim().slice(0, 220000),
+      notes: (input.notes || '').trim().slice(0, 1000),
+      published: input.published,
+      updatedAt: serverTimestamp(),
+    });
+    await logAudit(
+      actor,
+      'UPDATE_SERVICE_RECORD',
+      'service_records',
+      recordId,
+      `Perbarui layanan ${input.departmentCode} (${input.customerName} · ${input.villageShort})`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `service_records/${recordId}`);
+  }
+}
+
+export async function deleteFieldServiceRecord(actor: UserProfile, recordId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'service_records', recordId));
+    await logAudit(
+      actor,
+      'DELETE_SERVICE_RECORD',
+      'service_records',
+      recordId,
+      `Hapus data layanan ${recordId}`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `service_records/${recordId}`);
+  }
+}
+
+export async function seedRealTsmServiceRecords(
+  actor: UserProfile,
+  currentConfig: PortalConfig
+): Promise<number> {
+  const baseline = buildBaselineFieldServiceRecords();
+  for (const rec of baseline) {
+    await setDoc(doc(db, 'service_records', rec.id), {
+      departmentCode: rec.departmentCode,
+      groupNumber: rec.groupNumber,
+      groupLabel: rec.groupLabel,
+      students: rec.students,
+      dateIso: rec.dateIso,
+      dateLabel: rec.dateLabel,
+      customerName: rec.customerName,
+      occupation: rec.occupation,
+      vehicleType: rec.vehicleType,
+      plateNumber: rec.plateNumber,
+      serviceSummary: rec.serviceSummary,
+      address: rec.address,
+      villageShort: rec.villageShort,
+      latitude: rec.latitude,
+      longitude: rec.longitude,
+      checkpointCount: rec.checkpointCount,
+      serviceFeeIdr: rec.serviceFeeIdr,
+      partsCostIdr: rec.partsCostIdr,
+      totalValueIdr: rec.totalValueIdr,
+      storyId: rec.storyId,
+      photoUrl: rec.photoUrl,
+      notes: rec.notes,
+      published: true,
+      createdBy: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await savePortalConfig(actor, {
+    ...currentConfig,
+    serviceRecordsSeeded: true,
+  });
+
+  await logAudit(
+    actor,
+    'SEED_SERVICE_RECORDS',
+    'service_records',
+    'batch_21_tsm',
+    'Impor 21 data riil pelanggan MOVE TSM ke database live'
+  );
+  return baseline.length;
 }
 
 // ==================== CLIENT IMAGE COMPRESSION (MOBILE CAMERA / GALLERY) ====================
@@ -1191,44 +1654,34 @@ export async function seedInitialSchoolData(actor: UserProfile): Promise<void> {
     });
   }
 
+  // Clean up any legacy dummy documents that may exist from earlier seeding
+  const legacyDeletes: Array<[string, string]> = [
+    ...Array.from(LEGACY_DUMMY_PROJECT_IDS).map((id): [string, string] => ['projects', id]),
+    ...Array.from(LEGACY_DUMMY_PROGRAM_IDS).map((id): [string, string] => ['programs', id]),
+    ...Array.from(LEGACY_DUMMY_REQUEST_IDS).map((id): [string, string] => ['community_requests', id]),
+    ...Array.from(LEGACY_DUMMY_CMS_IDS).map((id): [string, string] => ['cms_contents', id]),
+  ];
+  await Promise.all(
+    legacyDeletes.map(([col, id]) => deleteDoc(doc(db, col, id)).catch(() => undefined))
+  );
+
+  // Only MOVE TSM is active this year; other 4 departments remain ready in master data for upcoming cycles
   const programs: Array<{ id: string } & Omit<MoveProgram, 'id' | 'createdBy'>> = [
     {
       id: 'prog_bengkel_desa',
       code: 'MOVE-TSM-2026',
-      name: 'Bengkel Vokasi Keliling Desa Geger',
-      objective: 'Memberikan layanan tune-up dan edukasi perawatan sepeda motor gratis bagi petani dan warga Kecamatan Geger.',
-      targetAudience: 'Warga Desa Geger, Sareng, Uteran, dan Jatisari',
-      description: 'Siswa kelas XI dan XII TSM melaksanakan pemeriksaan 4 item utama (CVT, oli mesin, filter udara, pengereman) langsung di lingkungan masyarakat.',
-      picName: 'Budi Santoso, S.Pd.',
+      name: 'MOVE TSM — Service & Cuci Sepeda Motor Gratis Masyarakat',
+      objective:
+        'Memindahkan praktik perawatan sepeda motor siswa TSM SMKN 1 Geger langsung ke tengah masyarakat secara 100% gratis dengan standar 6 titik pengecekan.',
+      targetAudience:
+        'Warga Desa Bangunsari, Ketawang, Sukorejo, Banjarsari Kulon, Dagangan, Segulung, Purworejo, Bodag, dan Uteran (Kab. Madiun)',
+      description:
+        'Dilaksanakan oleh 3 kelompok (9 murid) bersama guru pembimbing TSM mencakup pemeriksaan CVT, filter udara, rem & ban, lampu kepala & sein, oli mesin & gardan, serta water coolant plus cuci unit.',
+      picName: 'Guru Pembimbing TSM SMKN 1 Geger',
       departmentCode: 'TSM',
-      period: 'Semester Ganjil 2026/2027',
-      successIndicator: 'Minimal 120 unit kendaraan terlayani dengan indeks kepuasan >= 4.5/5.',
-      status: 'active',
-    },
-    {
-      id: 'prog_jaringan_desa',
-      code: 'MOVE-TKJ-2026',
-      name: 'Klinik Jaringan Wi-Fi & Perawatan Lab Komputer Desa',
-      objective: 'Meningkatkan keandalan infrastruktur jaringan dan perangkat komputer di sekolah dasar serta balai desa.',
-      targetAudience: 'SD Negeri, Balai Desa, dan Perpustakaan Desa Kabupaten Madiun',
-      description: 'Siswa TKJ melaksanakan perapian kabel LAN, konfigurasi router Wi-Fi aman, dan perawatan komputer layanan publik.',
-      picName: 'Eko Prasetyo, S.T.',
-      departmentCode: 'TKJ',
-      period: 'Semester Ganjil 2026/2027',
-      successIndicator: '15 fasilitas publik memiliki koneksi jaringan stabil dan perangkat siap pakai.',
-      status: 'active',
-    },
-    {
-      id: 'prog_umkm_syariah_arsip',
-      code: 'MOVE-BISMAN-2026',
-      name: 'Pendampingan Pembukuan UMKM, Literasi Syariah & Arsip Desa',
-      objective: 'Membantu pelaku UMKM, koperasi, dan kantor desa memiliki laporan keuangan rapi, tata kelola syariah, serta arsip digital.',
-      targetAudience: 'Pelaku UMKM, Koperasi Desa, dan Perangkat Desa Kecamatan Geger',
-      description: 'Kolaborasi lintas jurusan Akuntansi (AK), Perbankan Syariah (PS), dan Manajemen Perkantoran (MP) untuk penguatan tata kelola ekonomi dan administrasi desa.',
-      picName: 'Rina Kusumawati, S.Pd.',
-      departmentCode: 'AK',
       period: 'Tahun Pelajaran 2026/2027',
-      successIndicator: '25 UMKM dan kantor desa menerapkan pembukuan kas serta arsip digital tertib.',
+      successIndicator:
+        '21 unit sepeda motor warga terlayani 100% gratis (114 titik pengecekan, total nilai jasa + part Rp 3.599.700).',
       status: 'active',
     },
   ];
@@ -1245,136 +1698,109 @@ export async function seedInitialSchoolData(actor: UserProfile): Promise<void> {
 
   const projects: Array<{ id: string } & Omit<MoveProject, 'id' | 'createdBy' | 'leaderUid' | 'memberUids'>> = [
     {
-      id: 'proj_move_2026_01',
-      projectNumber: 'MOVE-2026-001',
-      title: 'Servis Gratis & Edukasi Keselamatan Motor Warga Desa Sareng',
+      id: 'proj_tsm_klp_1',
+      projectNumber: 'MOVE-TSM-KLP-1',
+      title: 'Service & Cuci Motor Gratis Kelompok 1 TSM (Bangunsari, Ketawang, Sukorejo)',
       category: 'Servis Sepeda Motor',
       programId: 'prog_bengkel_desa',
       departmentCode: 'TSM',
       className: 'XII TSM 1',
       academicYear: '2026/2027',
       semester: 'Ganjil',
-      leaderName: 'Dimas Pratama Putra',
+      leaderName: 'Alwi Afdilah',
       supervisorUid: actor.uid,
-      supervisorName: 'Budi Santoso, S.Pd.',
-      partnerName: 'Pemerintah Desa Sareng, Kec. Geger',
-      location: 'Balai Desa Sareng, Kabupaten Madiun',
-      startDate: '2026-09-10',
-      endDate: '2026-10-28',
-      problemStatement: 'Banyak kendaraan operasional petani dan warga belum pernah diservis berkala sehingga boros bahan bakar dan rem kurang pakem.',
-      proposedSolution: 'Membuka posko servis berkala 2 hari penuh mencakup pemeriksaan CVT, ganti oli mesin, pembersihan filter udara, dan penyetelan pengereman.',
-      targetOutput: '85 sepeda motor warga terlayani sesuai SOP bengkel standar industri.',
-      successIndicator: '100% unit lolos uji jalan dan kartu perawatan diserahkan kepada pemilik.',
-      beneficiariesCount: 88,
-      servicesCount: 88,
-      productsCount: 4,
+      supervisorName: 'Guru Pembimbing TSM',
+      partnerName: 'Warga Desa Bangunsari, Ketawang & Sukorejo',
+      location: 'Desa Bangunsari & Ketawang (Dolopo), Sukorejo (Kebonsari)',
+      startDate: '2026-09-11',
+      endDate: '2026-09-18',
+      problemStatement: 'Sepeda motor warga di Desa Bangunsari, Ketawang, dan Sukorejo memerlukan pemeriksaan berkala 5–6 titik (CVT, filter udara, rem/ban, lampu, oli mesin/gardan, dan water coolant).',
+      proposedSolution: 'Kelompok 1 (Alwi Afdilah, Miqola Rendra P., Zakia Saputra) melaksanakan layanan service dan cuci sepeda motor 100% gratis langsung di 3 desa sesuai SOP.',
+      targetOutput: '6 unit sepeda motor terlayani (32 titik pengecekan) dengan jasa Rp 240.000 dan part Rp 806.000 gratis.',
+      successIndicator: '100% unit lolos 5–6 titik pengecekan dan diterima bersih oleh pemilik.',
+      beneficiariesCount: 6,
+      servicesCount: 6,
+      productsCount: 0,
+      studentsCount: 3,
+      estimatedValueIdr: 1046000,
       satisfactionScore: 4.9,
       isSustainable: true,
       status: ProjectStatus.PUBLISHED,
-      coverImage: GENERATED_ASSETS.automotive,
+      coverImage: '/src/assets/move-official/dokumentasi/move_71af8bc87aba8168761a3e36.jpg',
       investigationStatus: 'verified',
       actionStatus: 'verified',
       reflectionStatus: 'verified',
       demonstrationStatus: 'verified',
     },
     {
-      id: 'proj_move_2026_02',
-      projectNumber: 'MOVE-2026-002',
-      title: 'Pendampingan Pembukuan Kas & Laporan Keuangan UMKM Anyaman Jatisari',
-      category: 'Akuntansi & Perbankan Syariah',
-      programId: 'prog_umkm_syariah_arsip',
-      departmentCode: 'AK',
-      className: 'XI AK 2',
+      id: 'proj_tsm_klp_2',
+      projectNumber: 'MOVE-TSM-KLP-2',
+      title: 'Service & Cuci Motor Gratis Kelompok 2 TSM (Banjarsari Kulon, Dagangan, Segulung)',
+      category: 'Servis Sepeda Motor',
+      programId: 'prog_bengkel_desa',
+      departmentCode: 'TSM',
+      className: 'XII TSM 1',
       academicYear: '2026/2027',
       semester: 'Ganjil',
-      leaderName: 'Siti Aisyah Rahmawati',
+      leaderName: 'Dimas Basith Yahya',
       supervisorUid: actor.uid,
-      supervisorName: 'Rina Kusumawati, S.Pd.',
-      partnerName: 'Paguyuban Pengrajin Anyaman Desa Jatisari',
-      location: 'Sentra Kerajinan Desa Jatisari, Madiun',
-      startDate: '2026-10-02',
-      endDate: '2026-11-20',
-      problemStatement: 'Pelaku UMKM belum memisahkan kas rumah tangga dan usaha serta belum menghitung harga pokok produksi secara sistematis.',
-      proposedSolution: 'Menyusun template pembukuan kas harian, perhitungan HPP, dan pelatihan pencatatan arus kas sederhana bagi 24 perajin.',
-      targetOutput: '24 buku kas usaha aktif dan laporan laba rugi bulanan UMKM.',
-      successIndicator: 'Minimal 85% pelaku UMKM mampu menyusun laporan kas bulanan secara mandiri.',
-      beneficiariesCount: 34,
-      servicesCount: 24,
-      productsCount: 5,
+      supervisorName: 'Guru Pembimbing TSM',
+      partnerName: 'Warga Desa Banjarsari Kulon, Dagangan & Segulung',
+      location: 'Kec. Dagangan (Banjarsari Kulon, Dagangan, Segulung), Kab. Madiun',
+      startDate: '2026-09-14',
+      endDate: '2026-09-14',
+      problemStatement: 'Warga dan pelaku usaha di Kecamatan Dagangan membutuhkan perawatan rutin CVT, oli, pengereman, dan kelistrikan kendaraan operasional harian.',
+      proposedSolution: 'Kelompok 2 (Dimas Basith Yahya, Septian Anugrah Ramadhan S., Lelipur Ageng Prayogo) membuka layanan service dan cuci sepeda motor gratis di 3 titik desa.',
+      targetOutput: '8 unit sepeda motor terlayani (44 titik pengecekan) dengan jasa Rp 320.000 dan part Rp 1.047.500 gratis.',
+      successIndicator: 'Seluruh 8 kendaraan selesai diservis sesuai SOP bengkel dan dicuci bersih.',
+      beneficiariesCount: 8,
+      servicesCount: 8,
+      productsCount: 0,
+      studentsCount: 3,
+      estimatedValueIdr: 1367500,
       satisfactionScore: 4.9,
       isSustainable: true,
-      status: ProjectStatus.VERIFIED,
-      coverImage: GENERATED_ASSETS.digitalUmkm,
+      status: ProjectStatus.PUBLISHED,
+      coverImage: '/src/assets/move-official/dokumentasi/move_2e8a9a643206028591e16517.jpg',
       investigationStatus: 'verified',
       actionStatus: 'verified',
       reflectionStatus: 'verified',
       demonstrationStatus: 'verified',
     },
     {
-      id: 'proj_move_2026_03',
-      projectNumber: 'MOVE-2026-003',
-      title: 'Digitalisasi Arsip Surat & Tata Kelola Layanan Balai Desa Geger',
-      category: 'Administrasi & Arsip Desa',
-      programId: 'prog_umkm_syariah_arsip',
-      departmentCode: 'MP',
-      className: 'XII MP 1',
+      id: 'proj_tsm_klp_3',
+      projectNumber: 'MOVE-TSM-KLP-3',
+      title: 'Service & Cuci Motor Gratis Kelompok 3 TSM (Purworejo, Bodag, Uteran)',
+      category: 'Servis Sepeda Motor',
+      programId: 'prog_bengkel_desa',
+      departmentCode: 'TSM',
+      className: 'XII TSM 1',
       academicYear: '2026/2027',
       semester: 'Ganjil',
-      leaderName: 'Andika Bagus Saputra',
+      leaderName: 'Fikri Achmad A',
       supervisorUid: actor.uid,
-      supervisorName: 'Dra. Sri Wahyuni',
-      partnerName: 'Pemerintah Desa Geger, Kec. Geger',
-      location: 'Kantor Balai Desa Geger, Madiun',
-      startDate: '2026-10-15',
-      endDate: '2026-12-12',
-      problemStatement: 'Dokumen surat masuk, surat keluar, dan berkas kependudukan masih tersimpan manual sehingga pencarian arsip membutuhkan waktu lama.',
-      proposedSolution: 'Menata ulang indeks arsip fisik dan membangun sistem pengarsipan digital terklasifikasi beserta SOP tata persuratan desa.',
-      targetOutput: '500 dokumen terindeks digital dan 1 buku panduan kearsipan perangkat desa.',
-      successIndicator: 'Waktu pencarian arsip berkurang dari 20 menit menjadi di bawah 2 menit.',
-      beneficiariesCount: 210,
-      servicesCount: 18,
-      productsCount: 3,
-      satisfactionScore: 4.8,
+      supervisorName: 'Guru Pembimbing TSM',
+      partnerName: 'Warga Desa Purworejo, Bodag & Uteran',
+      location: 'Desa Purworejo & Uteran (Geger), Bodag (Kare), Kab. Madiun',
+      startDate: '2026-09-21',
+      endDate: '2026-09-21',
+      problemStatement: 'Kendaraan warga di Kecamatan Geger dan Kare membutuhkan pengecekan menyeluruh CVT, rem, lampu, oli, dan sistem pendingin.',
+      proposedSolution: 'Kelompok 3 (Fikri Achmad A, Ahmad Fahim Fauzi, Rizky Aditya Pratama) menjalankan layanan service dan cuci motor gratis ke 3 desa.',
+      targetOutput: '7 unit sepeda motor terlayani (38 titik pengecekan) dengan jasa Rp 280.000 dan part Rp 906.200 gratis.',
+      successIndicator: 'Seluruh 7 unit lolos uji jalan dan laporan kondisi motor disampaikan ke pelanggan.',
+      beneficiariesCount: 7,
+      servicesCount: 7,
+      productsCount: 0,
+      studentsCount: 3,
+      estimatedValueIdr: 1186200,
+      satisfactionScore: 4.9,
       isSustainable: true,
       status: ProjectStatus.PUBLISHED,
-      coverImage: GENERATED_ASSETS.hero,
+      coverImage: '/src/assets/move-official/dokumentasi/move_1fabdc153add9668cf5ac086.webp',
       investigationStatus: 'verified',
       actionStatus: 'verified',
       reflectionStatus: 'verified',
       demonstrationStatus: 'verified',
-    },
-    {
-      id: 'proj_move_2026_04',
-      projectNumber: 'MOVE-2026-004',
-      title: 'Optimalisasi Jaringan Wi-Fi & Perawatan Lab Komputer SDN 2 Geger',
-      category: 'Jaringan & Komputer',
-      programId: 'prog_jaringan_desa',
-      departmentCode: 'TKJ',
-      className: 'XI TKJ 1',
-      academicYear: '2026/2027',
-      semester: 'Ganjil',
-      leaderName: 'Fajar Nugroho',
-      supervisorUid: actor.uid,
-      supervisorName: 'Eko Prasetyo, S.T.',
-      partnerName: 'SD Negeri 2 Geger',
-      location: 'SDN 2 Geger, Kabupaten Madiun',
-      startDate: '2026-11-18',
-      endDate: '2026-12-22',
-      problemStatement: 'Koneksi internet ruang guru dan 15 unit komputer ANBK sering terputus akibat konfigurasi router dan kabel UTP yang aus.',
-      proposedSolution: 'Crimping ulang 15 jalur kabel LAN, konfigurasi VLAN terpisah untuk ruang ANBK, dan pembersihan sistem operasi.',
-      targetOutput: '15 unit PC siap ANBK dengan stabilitas jaringan 99%.',
-      successIndicator: 'Uji ping stabil < 15ms dan panduan troubleshooting diserahkan ke operator sekolah.',
-      beneficiariesCount: 145,
-      servicesCount: 15,
-      productsCount: 1,
-      satisfactionScore: 4.7,
-      isSustainable: false,
-      status: ProjectStatus.IN_PROGRESS,
-      coverImage: GENERATED_ASSETS.electrical,
-      investigationStatus: 'verified',
-      actionStatus: 'submitted',
-      reflectionStatus: 'pending',
-      demonstrationStatus: 'pending',
     },
   ];
 
@@ -1390,93 +1816,120 @@ export async function seedInitialSchoolData(actor: UserProfile): Promise<void> {
     });
   }
 
-  // Seed subcollections for project 01 so detail view, 4 phases, journals & assessments work immediately
-  await setDoc(doc(db, 'projects', 'proj_move_2026_01', 'members', 'mem_dimas'), {
-    projectId: 'proj_move_2026_01',
-    uid: actor.uid,
-    name: 'Dimas Pratama Putra',
-    nis: '2410881',
-    className: 'XII TSM 1',
-    roleInTeam: 'Ketua Tim & Lead Mekanik',
-    contributionSummary: 'Koordinasi perizinan desa, kalibrasi injeksi 32 unit, dan penyusunan laporan akhir.',
-    addedBy: actor.uid,
-    createdAt: serverTimestamp(),
-  });
-  await setDoc(doc(db, 'projects', 'proj_move_2026_01', 'members', 'mem_nadia'), {
-    projectId: 'proj_move_2026_01',
-    uid: 'stu_nadia_2410882',
-    name: 'Nadia Putri Lestari',
-    nis: '2410882',
-    className: 'XII TSM 1',
-    roleInTeam: 'Quality Control & Administrasi Servis',
-    contributionSummary: 'Pencatatan kartu servis warga, pengecekan rem dan lampu, serta survei kepuasan.',
-    addedBy: actor.uid,
-    createdAt: serverTimestamp(),
-  });
+  // Seed real 3-student rosters for the 3 MOVE TSM Kelompok projects
+  const realTsmRosters: Array<{
+    projectId: string;
+    members: Array<{ id: string; name: string; nis: string; roleInTeam: string; contrib: string }>;
+  }> = [
+    {
+      projectId: 'proj_tsm_klp_1',
+      members: [
+        { id: 'mem_alwi', name: 'Alwi Afdilah', nis: '2410901', roleInTeam: 'Ketua Kelompok 1 & Mekanik CVT', contrib: 'Service & cuci 6 motor warga Bangunsari, Ketawang, Sukorejo (total nilai Rp 1.046.000).' },
+        { id: 'mem_miqola', name: 'Miqola Rendra P.', nis: '2410902', roleInTeam: 'Mekanik Oli & Kelistrikan', contrib: 'Pengecekan oli mesin/gardan, lampu kepala/sein, dan pencatatan titik cek.' },
+        { id: 'mem_zakia', name: 'Zakia Saputra', nis: '2410903', roleInTeam: 'Quality Control & Rem/Ban', contrib: 'Pengecekan sistem pengereman, filter udara, water coolant, dan cuci unit.' },
+      ],
+    },
+    {
+      projectId: 'proj_tsm_klp_2',
+      members: [
+        { id: 'mem_dimas_basith', name: 'Dimas Basith Yahya', nis: '2410904', roleInTeam: 'Ketua Kelompok 2 & Mekanik Utama', contrib: 'Koordinasi 8 unit layanan di Banjarsari Kulon, Dagangan, Segulung (total nilai Rp 1.367.500).' },
+        { id: 'mem_septian', name: 'Septian Anugrah Ramadhan S.', nis: '2410905', roleInTeam: 'Mekanik CVT & Pengereman', contrib: 'Pembersihan CVT, pengecekan kanvas rem dan tekanan ban 8 unit motor.' },
+        { id: 'mem_lelipur', name: 'Lelipur Ageng Prayogo', nis: '2410906', roleInTeam: 'Mekanik Oli, Coolant & Dokumentasi', contrib: 'Penggantian oli, cek water coolant, pencatatan part, dan cuci kendaraan.' },
+      ],
+    },
+    {
+      projectId: 'proj_tsm_klp_3',
+      members: [
+        { id: 'mem_fikri', name: 'Fikri Achmad A', nis: '2410907', roleInTeam: 'Ketua Kelompok 3 & Mekanik Utama', contrib: 'Koordinasi 7 unit layanan di Purworejo, Bodag, Uteran (total nilai Rp 1.186.200).' },
+        { id: 'mem_fahim', name: 'Ahmad Fahim Fauzi', nis: '2410908', roleInTeam: 'Mekanik CVT & Filter Udara', contrib: 'Pengecekan CVT, filter udara, dan penyampaian hasil cek kepada pemilik motor.' },
+        { id: 'mem_rizky', name: 'Rizky Aditya Pratama', nis: '2410909', roleInTeam: 'Mekanik Rem, Lampu & Cuci Unit', contrib: 'Pemeriksaan pengereman, lampu kepala/sein, oli, dan pencucian motor.' },
+      ],
+    },
+  ];
 
-  await setDoc(doc(db, 'projects', 'proj_move_2026_01', 'phase_records', 'phase_investigation'), {
-    projectId: 'proj_move_2026_01',
+  for (const roster of realTsmRosters) {
+    for (const m of roster.members) {
+      await setDoc(doc(db, 'projects', roster.projectId, 'members', m.id), {
+        projectId: roster.projectId,
+        uid: m.id === 'mem_alwi' ? actor.uid : `stu_${m.id}`,
+        name: m.name,
+        nis: m.nis,
+        className: 'XII TSM 1',
+        roleInTeam: m.roleInTeam,
+        contributionSummary: m.contrib,
+        addedBy: actor.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+  }
+
+  await setDoc(doc(db, 'projects', 'proj_tsm_klp_1', 'phase_records', 'phase_investigation'), {
+    projectId: 'proj_tsm_klp_1',
     phase: MovePhase.INVESTIGATION,
-    summary: 'Survei 42 kepala keluarga di Desa Sareng menunjukkan 68% sepeda motor belum diservis lebih dari 6 bulan.',
-    details: 'Tim melakukan observasi lapangan bersama perangkat desa dan mencatat keluhan utama: tarikan berat, rem blong ringan, serta lampu belakang mati.',
-    findings: 'Dibutuhkan posko servis keliling akhir pekan dengan 4 stall kerja dan stok suku cadang dasar (busi, kampas rem, oli).',
-    evidenceNote: 'Berita acara survei desa & daftar inventaris peralatan bengkel terlampir.',
+    summary: 'Pemetaan kebutuhan servis motor warga di Desa Bangunsari, Ketawang, dan Sukorejo untuk 6 unit awal.',
+    details: 'Kelompok 1 mencatat jenis motor (Honda Vario 160, Vario 125, 3 Honda Scoopy, Honda Beat), keluhan awal, serta kebutuhan suku cadang dasar.',
+    findings: 'Motor berpendingin cairan (Vario 160 & 125) memerlukan 6 titik cek termasuk water coolant; motor pendingin udara (Scoopy & Beat) memerlukan 5 titik cek.',
+    evidenceNote: 'Daftar pelanggan, koordinat GPS 3 desa, dan checklist 6 titik pengecekan.',
+    photoPreview: '/src/assets/move-official/dokumentasi/move_71af8bc87aba8168761a3e36.jpg',
+    photoTag: MovePhase.INVESTIGATION,
     status: 'verified',
-    teacherFeedback: 'Analisis kebutuhan sangat tajam dan sesuai SOP keselamatan bengkel.',
-    verifiedBy: 'Budi Santoso, S.Pd.',
+    teacherFeedback: 'Analisis teknis 5–6 titik cek sudah akurat dan sesuai SOP TSM.',
+    verifiedBy: 'Guru Pembimbing TSM',
     authorUid: actor.uid,
-    authorName: 'Dimas Pratama Putra',
+    authorName: 'Alwi Afdilah',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
-  await setDoc(doc(db, 'projects', 'proj_move_2026_01', 'phase_records', 'phase_action'), {
-    projectId: 'proj_move_2026_01',
+  await setDoc(doc(db, 'projects', 'proj_tsm_klp_1', 'phase_records', 'phase_action'), {
+    projectId: 'proj_tsm_klp_1',
     phase: MovePhase.ACTION,
-    summary: 'Pelaksanaan servis gratis selama 2 hari melayani total 88 unit motor milik warga Desa Sareng.',
-    details: 'Seluruh peserta bekerja dalam 4 pos: registrasi, tune-up mesin, pemeriksaan pengereman/kelistrikan, dan uji kelayakan akhir.',
-    findings: 'Ditemukan 19 unit dengan kampas rem di bawah batas aman yang langsung diganti bersama pemilik.',
-    evidenceNote: '88 lembar kartu servis terverifikasi dan dokumentasi foto lapangan.',
+    summary: 'Pelaksanaan service & cuci 6 sepeda motor gratis di Bangunsari (11 Sep), Ketawang & Sukorejo (18 Sep 2026).',
+    details: 'Menangani 6 pelanggan (Yuliati, Guston Piyoto, Miqola, Rohaini, Aldi, Nico Auril) mencakup 32 titik pengecekan teknis dengan nilai jasa Rp 240.000 dan part Rp 806.000 gratis.',
+    findings: 'Seluruh unit selesai diservis sesuai SOP bengkel dan dicuci bersih sebelum diserahkan kembali.',
+    evidenceNote: '6 data pelanggan terverifikasi, koordinat GPS lapangan, dan dokumentasi foto.',
+    photoPreview: '/src/assets/move-official/dokumentasi/move_fb73294287514d2120899b74.jpg',
+    photoTag: MovePhase.ACTION,
     status: 'verified',
-    teacherFeedback: 'Pelaksanaan disiplin, area kerja rapi, dan etika pelayanan terhadap warga sangat baik.',
-    verifiedBy: 'Budi Santoso, S.Pd.',
+    teacherFeedback: 'Pelaksanaan disiplin, penggunaan APD lengkap, dan komunikasi ke pelanggan sangat baik.',
+    verifiedBy: 'Guru Pembimbing TSM',
     authorUid: actor.uid,
-    authorName: 'Dimas Pratama Putra',
+    authorName: 'Alwi Afdilah',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
-  await setDoc(doc(db, 'projects', 'proj_move_2026_01', 'journals', 'jrn_sareng_01'), {
-    projectId: 'proj_move_2026_01',
-    date: '2026-10-18',
-    activityTitle: 'Pelaksanaan Hari Pertama Posko Servis Gratis Desa Sareng',
-    location: 'Halaman Balai Desa Sareng',
-    participantsText: 'Dimas Pratama, Nadia Putri, Raka Mahendra, Gilang Ramadhan',
-    result: '46 unit sepeda motor warga selesai ditune-up dan dinyatakan layak jalan.',
-    obstacles: 'Antrean warga sempat membludak pukul 09.30 WIB.',
-    solution: 'Diterapkan sistem nomor antrean per sesi dan pembagian jadwal blok RT.',
-    followUp: 'Menyiapkan tambahan 1 set kunci torsi dan kompresor cadangan untuk hari kedua.',
+  await setDoc(doc(db, 'projects', 'proj_tsm_klp_1', 'journals', 'jrn_bangunsari_01'), {
+    projectId: 'proj_tsm_klp_1',
+    date: '2026-09-11',
+    activityTitle: 'Service & Cuci Gratis Desa Bangunsari (Yuliati & Guston Piyoto)',
+    location: 'Desa Bangunsari Kec. Dolopo Kab. Madiun',
+    participantsText: 'Alwi Afdilah, Miqola Rendra P., Zakia Saputra',
+    result: '2 unit Honda Vario (160 & 125) selesai 6 titik pengecekan (Jasa Rp 80.000 + Part Rp 499.300 = Rp 579.300 gratis).',
+    obstacles: 'Pengerjaan di ruang terbuka di hadapan warga menuntut ketelitian tinggi.',
+    solution: 'Pembagian tugas jelas antar 3 siswa (CVT/Filter, Oli/Lampu, Rem/Coolant/Cuci).',
+    followUp: 'Lanjut layanan ke Desa Ketawang dan Sukorejo pada 18 September 2026.',
     docCategory: 'Pelaksanaan Action',
-    docCaption: 'Tim XII TSM 1 melakukan pemeriksaan sistem bahan bakar bersama warga Desa Sareng.',
-    photoPreview: GENERATED_ASSETS.automotive,
+    docCaption: 'Kelompok 1 TSM melaksanakan service 6 titik pengecekan di Desa Bangunsari.',
+    photoPreview: '/src/assets/move-official/dokumentasi/move_71af8bc87aba8168761a3e36.jpg',
     privacy: 'public_approved',
     verificationStatus: 'approved',
-    teacherFeedback: 'Dokumentasi jelas dan alur antrean berhasil diatasi dengan inisiatif tim.',
+    teacherFeedback: 'Dokumentasi jelas dan alur kerja kelompok sangat rapi.',
     authorUid: actor.uid,
-    authorName: 'Dimas Pratama Putra',
+    authorName: 'Alwi Afdilah',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
-  await setDoc(doc(db, 'projects', 'proj_move_2026_01', 'assessments', `ass_${actor.uid}`), {
-    projectId: 'proj_move_2026_01',
-    projectTitle: 'Servis Gratis & Edukasi Keselamatan Motor Warga Desa Sareng',
+  await setDoc(doc(db, 'projects', 'proj_tsm_klp_1', 'assessments', `ass_${actor.uid}`), {
+    projectId: 'proj_tsm_klp_1',
+    projectTitle: 'Service & Cuci Motor Gratis Kelompok 1 TSM (Bangunsari, Ketawang, Sukorejo)',
     departmentCode: 'TSM',
     studentUid: actor.uid,
     studentName: actor.displayName,
-    nis: '2410881',
+    nis: '2410901',
     assessorUid: actor.uid,
-    assessorName: 'Budi Santoso, S.Pd.',
+    assessorName: 'Guru Pembimbing TSM',
     hardTechnical: 4,
     hardTools: 4,
     hardQuality: 4,
@@ -1497,97 +1950,17 @@ export async function seedInitialSchoolData(actor: UserProfile): Promise<void> {
     reflectiveAvg: 3.75,
     finalScore: 3.79,
     predicate: 'Sangat Berkembang',
-    notes: 'Menunjukkan penguasaan SOP servis injeksi sangat baik serta komunikasi sopan dan solutif kepada masyarakat desa.',
-    certificateCode: 'CERT-MOVE-TSM-2026-8841',
+    notes: 'Menguasai 6 titik pengecekan standar MOVE TSM dengan sikap profesional dan ramah di tengah masyarakat.',
+    certificateCode: 'CERT-MOVE-TSM-2026-KLP1',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
-  // Seed Community Requests
-  await setDoc(doc(db, 'community_requests', 'req_desa_sareng'), {
-    requesterUid: actor.uid,
-    partnerName: 'Pemerintah Desa Sareng',
-    organizationType: 'Pemerintah Desa',
-    departmentCode: 'TSM',
-    serviceCategory: 'Servis Sepeda Motor',
-    location: 'Desa Sareng, Kec. Geger, Madiun',
-    description: 'Permohonan kegiatan servis motor berkala bagi warga dan petani menjelang musim panen.',
-    urgency: 'normal',
-    status: 'completed',
-    rating: 5,
-    testimonial: 'Layanan siswa SMKN 1 Geger sangat rapi, ramah, dan membantu petani menghemat biaya perawatan motor. Kami berharap program MOVE kembali hadir semester depan.',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  await setDoc(doc(db, 'community_requests', 'req_umkm_keripik'), {
-    requesterUid: actor.uid,
-    partnerName: 'Koperasi Syariah & UMKM Keripik Tempe Geger',
-    organizationType: 'UMKM Lokal',
-    departmentCode: 'PS',
-    serviceCategory: 'Akuntansi & Perbankan Syariah',
-    location: 'Desa Pagotan, Kec. Geger, Madiun',
-    description: 'Membutuhkan pendampingan pembukuan kas harian, manajemen pembiayaan syariah, dan penataan arsip anggota koperasi.',
-    urgency: 'prioritas',
-    status: 'pending',
-    rating: 0,
-    testimonial: '',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  // Seed CMS Contents
-  const cmsItems: Array<{ id: string } & Omit<CmsContent, 'id' | 'createdBy'>> = [
-    {
-      id: 'cms_news_01',
-      contentType: 'news',
-      title: 'SMKN 1 Geger Luncurkan Ekosistem MOVE Terintegrasi untuk 5 Kompetensi Keahlian',
-      excerpt: 'Seluruh siswa jurusan TSM, TKJ, Akuntansi, Perbankan Syariah, dan Manajemen Perkantoran kini terhubung dalam pembelajaran vokasi berbasis pelayanan masyarakat.',
-      body: 'Program MOVE SMKN 1 Geger menghubungkan proyek kejuruan dari 5 kompetensi keahlian (TSM, TKJ, AK, PS, dan MP) dengan kebutuhan nyata masyarakat Kabupaten Madiun melalui empat fase terstruktur: Investigation, Action, Reflection, dan Demonstration.',
-      category: 'Berita Sekolah',
-      imageUrl: GENERATED_ASSETS.hero,
-      authorName: 'Tim Humas SMKN 1 Geger',
-      eventDate: '2026-12-10',
-      published: true,
-      featured: true,
-    },
-    {
-      id: 'cms_ach_01',
-      contentType: 'achievement',
-      title: 'Juara 1 Inovasi Pembelajaran Vokasi Berdampak Tingkat Provinsi Jawa Timur',
-      excerpt: 'Kolaborasi bengkel keliling TSM, layanan jaringan TKJ, serta pendampingan UMKM Akuntansi, Perbankan Syariah, dan Manajemen Perkantoran mengantarkan SMKN 1 Geger meraih penghargaan praktik baik SMK.',
-      body: 'Dewan juri mengapresiasi pengukuran dampak berbasis data terverifikasi serta portofolio kompetensi individu siswa yang terhubung langsung dengan rubrik Hard Skill, Soft Skill, dan Reflective Learning.',
-      category: 'Prestasi',
-      imageUrl: GENERATED_ASSETS.automotive,
-      authorName: 'Wakil Kepala Bidang Kurikulum',
-      eventDate: '2026-11-24',
-      published: true,
-      featured: true,
-    },
-    {
-      id: 'cms_res_01',
-      contentType: 'resource',
-      title: 'Panduan Resmi Siklus MOVE (Investigation – Action – Reflection – Demonstration)',
-      excerpt: 'Buku saku pelaksanaan MOVE bagi guru pembimbing, siswa 5 jurusan (TSM, TKJ, AK, PS, MP), dan mitra masyarakat.',
-      body: 'Memuat standar operasional prosedur observasi lapangan, format jurnal aktivitas harian, ketentuan keselamatan kerja (K3), etika dokumentasi, serta rubrik penilaian skala 1–4.',
-      category: 'Panduan & Berkas MOVE',
-      imageUrl: GENERATED_ASSETS.digitalUmkm,
-      authorName: 'Tim Pengembang Kurikulum MOVE',
-      eventDate: '2026-08-15',
-      published: true,
-      featured: false,
-    },
-  ];
-
-  for (const item of cmsItems) {
-    const { id, ...rest } = item;
-    await setDoc(doc(db, 'cms_contents', id), {
-      ...rest,
-      createdBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  await logAudit(actor, 'SEED_INITIAL_DATA', 'system', 'move_v1', 'Inisialisasi data operasional awal SMKN 1 Geger berhasil');
+  await logAudit(
+    actor,
+    'SEED_REAL_TSM_DATA',
+    'system',
+    'move_tsm_2026',
+    'Sinkronisasi data riil MOVE TSM (3 kelompok, 9 murid, 9 desa, 21 motor, nilai Rp 3.599.700) berhasil'
+  );
 }
