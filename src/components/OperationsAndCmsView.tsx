@@ -50,6 +50,7 @@ import {
   FieldServiceRecordsPanel,
   type FieldServicePrefill,
 } from './FieldServiceRecordsPanel';
+import { LocationMapPicker } from './LocationMapPicker';
 import { MoveImage } from './MoveImage';
 
 interface OperationsAndCmsViewProps {
@@ -116,8 +117,11 @@ export function OperationsAndCmsView({
   const [reqDept, setReqDept] = useState('TSM');
   const [reqCategory, setReqCategory] = useState<string>(getDepartmentPreset('TSM').serviceCategories[0]);
   const [reqLocation, setReqLocation] = useState('');
+  const [reqLat, setReqLat] = useState<number | null>(null);
+  const [reqLng, setReqLng] = useState<number | null>(null);
   const [reqDesc, setReqDesc] = useState('');
   const [reqUrgency, setReqUrgency] = useState<'normal' | 'prioritas'>('normal');
+  const [expandedMapReqId, setExpandedMapReqId] = useState<string | null>(null);
   const [feedbackDraft, setFeedbackDraft] = useState<Record<string, { rating: number; text: string }>>({});
 
   // Program form state
@@ -164,14 +168,22 @@ export function OperationsAndCmsView({
         departmentCode: reqDept,
         serviceCategory: reqCategory,
         location: reqLocation || 'Kecamatan Geger, Madiun',
+        latitude: reqLat,
+        longitude: reqLng,
         description: reqDesc,
         urgency: reqUrgency,
       });
       setReqPartner('');
       setReqLocation('');
+      setReqLat(null);
+      setReqLng(null);
       setReqDesc('');
       await onRefresh();
-      onNotify('Pengajuan kebutuhan pelayanan masyarakat berhasil dikirim.');
+      onNotify(
+        reqLat !== null && reqLng !== null
+          ? 'Pengajuan kebutuhan pelayanan masyarakat & titik peta berhasil dikirim.'
+          : 'Pengajuan kebutuhan pelayanan masyarakat berhasil dikirim.'
+      );
     } finally {
       setSaving(false);
     }
@@ -483,6 +495,23 @@ export function OperationsAndCmsView({
                 className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm"
               />
             </div>
+            <LocationMapPicker
+              latitude={reqLat}
+              longitude={reqLng}
+              onChange={(lat, lng) => {
+                setReqLat(lat);
+                setReqLng(lng);
+              }}
+              onSelectVillage={(villageShort) => {
+                if (!reqLocation.trim()) {
+                  setReqLocation(villageShort);
+                }
+              }}
+              hubLat={portalConfig.hubLat}
+              hubLng={portalConfig.hubLng}
+              hubLabel={portalConfig.hubShortLabel}
+              compact
+            />
             <div>
               <label className="block text-xs font-semibold text-[#171326] mb-1">Deskripsi Kebutuhan</label>
               <textarea
@@ -531,6 +560,53 @@ export function OperationsAndCmsView({
                     <h3 className="text-base font-bold text-[#171326]">{r.partnerName}</h3>
                     <p className="text-sm text-[#57506B]">{r.description}</p>
 
+                    {typeof r.latitude === 'number' && typeof r.longitude === 'number' && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF8FF] border border-[#DDD6FE] px-3.5 py-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <MapPin className="w-3.5 h-3.5 text-[#6D28D9] shrink-0" />
+                            <span className="font-bold text-[#4C1D95]">Titik Peta Tercatat:</span>
+                            <span className="font-mono-num text-[#1A1033]">
+                              {r.latitude.toFixed(6)}, {r.longitude.toFixed(6)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedMapReqId((prev) => (prev === r.id ? null : r.id))
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-white border border-[#C4B5FD] hover:border-[#5B21B6] text-[#5B21B6] font-bold text-[11px] cursor-pointer"
+                            >
+                              {expandedMapReqId === r.id ? 'Tutup Peta' : 'Lihat Peta'}
+                            </button>
+                            <a
+                              href={`https://www.google.com/maps?q=${r.latitude},${r.longitude}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-bold text-[#6D28D9] hover:text-[#4C1D95] text-[11px]"
+                            >
+                              <span>G Maps</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
+                        </div>
+
+                        {expandedMapReqId === r.id && (
+                          <LocationMapPicker
+                            latitude={r.latitude}
+                            longitude={r.longitude}
+                            onChange={() => {}}
+                            hubLat={portalConfig.hubLat}
+                            hubLng={portalConfig.hubLng}
+                            hubLabel={portalConfig.hubShortLabel}
+                            pinLabel={`${r.partnerName} — ${r.location}`}
+                            readOnly
+                          />
+                        )}
+                      </div>
+                    )}
+
                     {r.testimonial && (
                       <p className="text-xs text-[#171326] bg-[#FAF9FE] border border-[#EAE5F6] rounded-xl p-3">
                         Testimoni Mitra ({r.rating}/5): &ldquo;{r.testimonial}&rdquo;
@@ -568,10 +644,12 @@ export function OperationsAndCmsView({
                                   occupation: r.organizationType,
                                   serviceSummary: r.serviceCategory,
                                   address: r.location,
+                                  latitude: typeof r.latitude === 'number' ? r.latitude : null,
+                                  longitude: typeof r.longitude === 'number' ? r.longitude : null,
                                   notes: r.description,
                                 });
                                 setSubTab('field_records');
-                                onNotify(`Data "${r.partnerName}" disiapkan di formulir Layanan & Peta.`);
+                                onNotify(`Data & koordinat "${r.partnerName}" disiapkan di formulir Layanan & Peta.`);
                               }}
                               className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg bg-[#FFF7E6] border border-[#F59E0B] text-[#92400E] hover:bg-[#FEF3C7] cursor-pointer"
                             >

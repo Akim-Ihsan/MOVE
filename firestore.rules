@@ -133,7 +133,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'projectNumber', 'title', 'category', 'programId', 'departmentCode', 'className',
           'academicYear', 'semester', 'leaderUid', 'leaderName', 'supervisorUid', 'supervisorName',
-          'partnerName', 'location', 'startDate', 'endDate', 'problemStatement', 'proposedSolution',
+          'partnerName', 'location', 'latitude', 'longitude', 'startDate', 'endDate', 'problemStatement', 'proposedSolution',
           'targetOutput', 'successIndicator', 'beneficiariesCount', 'servicesCount', 'productsCount',
           'studentsCount', 'estimatedValueIdr',
           'satisfactionScore', 'isSustainable', 'status', 'coverImage', 'memberUids',
@@ -154,6 +154,8 @@ service cloud.firestore {
         && data.supervisorName is string && data.supervisorName.size() <= 120
         && data.partnerName is string && data.partnerName.size() <= 160
         && data.location is string && data.location.size() <= 180
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
         && data.startDate is string && data.startDate.size() <= 20
         && data.endDate is string && data.endDate.size() <= 20
         && data.problemStatement is string && data.problemStatement.size() <= 1000
@@ -289,13 +291,15 @@ service cloud.firestore {
 
     function isValidCommunityRequest(data) {
       return data.keys().hasAll(['requesterUid', 'partnerName', 'organizationType', 'departmentCode', 'serviceCategory', 'location', 'description', 'urgency', 'status', 'rating', 'testimonial', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['requesterUid', 'partnerName', 'organizationType', 'departmentCode', 'serviceCategory', 'location', 'description', 'urgency', 'status', 'rating', 'testimonial', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['requesterUid', 'partnerName', 'organizationType', 'departmentCode', 'serviceCategory', 'location', 'latitude', 'longitude', 'description', 'urgency', 'status', 'rating', 'testimonial', 'createdAt', 'updatedAt'])
         && data.requesterUid is string && data.requesterUid.size() >= 1 && data.requesterUid.size() <= 128
         && data.partnerName is string && data.partnerName.size() >= 2 && data.partnerName.size() <= 140
         && data.organizationType is string && data.organizationType.size() <= 80
         && data.departmentCode is string && data.departmentCode.size() <= 32
         && data.serviceCategory is string && data.serviceCategory.size() <= 100
         && data.location is string && data.location.size() <= 180
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
         && data.description is string && data.description.size() <= 1000
         && data.urgency is string && data.urgency in ['normal', 'prioritas']
         && data.status is string && data.status in ['pending', 'reviewed', 'matched', 'completed', 'declined']
@@ -577,6 +581,7 @@ service cloud.firestore {
             && incoming().leaderUid == existing().leaderUid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'supervisorUid', 'supervisorName',
+              'location', 'latitude', 'longitude',
               'investigationStatus', 'actionStatus', 'reflectionStatus', 'demonstrationStatus',
               'beneficiariesCount', 'servicesCount', 'productsCount', 'studentsCount', 'estimatedValueIdr',
               'satisfactionScore', 'isSustainable',
@@ -590,7 +595,7 @@ service cloud.firestore {
             && incoming().leaderUid == existing().leaderUid
             && incoming().status in ['draft', 'submitted', 'in_progress', 'completed']
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'category', 'partnerName', 'location', 'startDate', 'endDate',
+              'title', 'category', 'partnerName', 'location', 'latitude', 'longitude', 'startDate', 'endDate',
               'problemStatement', 'proposedSolution', 'targetOutput', 'successIndicator',
               'beneficiariesCount', 'servicesCount', 'productsCount', 'studentsCount', 'estimatedValueIdr',
               'coverImage', 'memberUids',
@@ -810,11 +815,11 @@ service cloud.firestore {
           isAdmin()
           || (
             isStaff()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'departmentCode', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'departmentCode', 'location', 'latitude', 'longitude', 'updatedAt'])
           )
           || (
             existing().requesterUid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'testimonial', 'description', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'testimonial', 'description', 'location', 'latitude', 'longitude', 'updatedAt'])
           )
         );
       allow delete: if isValidId(requestId) && isAdmin();

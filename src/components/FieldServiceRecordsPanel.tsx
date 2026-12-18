@@ -43,6 +43,8 @@ export interface FieldServicePrefill {
   occupation?: string;
   serviceSummary: string;
   address: string;
+  latitude?: number | null;
+  longitude?: number | null;
   notes?: string;
 }
 
@@ -133,15 +135,26 @@ export function FieldServiceRecordsPanel({
         : prefillDraft.serviceSummary || 'Unit Layanan'
     );
     setNotes(prefillDraft.notes || '');
+    const hasExactCoords =
+      typeof prefillDraft.latitude === 'number' &&
+      Number.isFinite(prefillDraft.latitude) &&
+      typeof prefillDraft.longitude === 'number' &&
+      Number.isFinite(prefillDraft.longitude);
+    if (hasExactCoords) {
+      setLatitude(prefillDraft.latitude as number);
+      setLongitude(prefillDraft.longitude as number);
+    }
     if (prefillDraft.address) {
       setAddress(prefillDraft.address);
       setVillageShort(prefillDraft.address.slice(0, 80));
-      const matchedPreset = MADIUN_VILLAGE_PRESETS.find((v) =>
-        prefillDraft.address.toLowerCase().includes(v.villageShort.split(',')[0].toLowerCase().replace('desa ', ''))
-      );
-      if (matchedPreset) {
-        setLatitude(matchedPreset.lat);
-        setLongitude(matchedPreset.lng);
+      if (!hasExactCoords) {
+        const matchedPreset = MADIUN_VILLAGE_PRESETS.find((v) =>
+          prefillDraft.address.toLowerCase().includes(v.villageShort.split(',')[0].toLowerCase().replace('desa ', ''))
+        );
+        if (matchedPreset) {
+          setLatitude(matchedPreset.lat);
+          setLongitude(matchedPreset.lng);
+        }
       }
     }
     setServiceFeeIdr(prefillDraft.departmentCode === 'TSM' ? 40000 : 150000);

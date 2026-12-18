@@ -6,6 +6,8 @@ import {
   ClipboardCheck,
   Download,
   FileText,
+  LocateFixed,
+  MapPin,
   Plus,
   Search,
   Trash2,
@@ -42,6 +44,7 @@ import {
 } from '../lib/moveService';
 import { readAndStampMovePhoto, stampMovePhotoFromDataUrl } from '../lib/movePhotoWatermark';
 import { getRolePermissions } from '../lib/rbac';
+import { MADIUN_VILLAGE_PRESETS } from '../data/portalDefaults';
 import { MoveImage } from './MoveImage';
 
 interface ProjectsWorkspaceProps {
@@ -123,6 +126,9 @@ export function ProjectsWorkspace({
   const [formSupervisor, setFormSupervisor] = useState('Budi Santoso, S.Pd.');
   const [formPartner, setFormPartner] = useState('');
   const [formLocation, setFormLocation] = useState('');
+  const [formLat, setFormLat] = useState('');
+  const [formLng, setFormLng] = useState('');
+  const [capturingFormGps, setCapturingFormGps] = useState(false);
   const [formStartDate, setFormStartDate] = useState(new Date().toISOString().slice(0, 10));
   const [formEndDate, setFormEndDate] = useState('2027-01-30');
   const [formProblem, setFormProblem] = useState('');
@@ -176,6 +182,10 @@ export function ProjectsWorkspace({
 
   // Status & impact update state
   const [editStatus, setEditStatus] = useState<ProjectStatus>(ProjectStatus.IN_PROGRESS);
+  const [editLocation, setEditLocation] = useState('');
+  const [editLat, setEditLat] = useState('');
+  const [editLng, setEditLng] = useState('');
+  const [capturingEditGps, setCapturingEditGps] = useState(false);
   const [editBeneficiaries, setEditBeneficiaries] = useState(0);
   const [editServices, setEditServices] = useState(0);
   const [editProducts, setEditProducts] = useState(0);
@@ -204,6 +214,9 @@ export function ProjectsWorkspace({
       setPhases(details.phases);
       setJournals(details.journals);
       setEditStatus(proj.status);
+      setEditLocation(proj.location || '');
+      setEditLat(typeof proj.latitude === 'number' && Number.isFinite(proj.latitude) ? String(proj.latitude) : '');
+      setEditLng(typeof proj.longitude === 'number' && Number.isFinite(proj.longitude) ? String(proj.longitude) : '');
       setEditBeneficiaries(proj.beneficiariesCount);
       setEditServices(proj.servicesCount);
       setEditProducts(proj.productsCount);
@@ -273,6 +286,64 @@ export function ProjectsWorkspace({
     }
   };
 
+  const handlePickFormVillage = (villageLabel: string) => {
+    const preset = MADIUN_VILLAGE_PRESETS.find((v) => v.label === villageLabel);
+    if (!preset) return;
+    setFormLocation(preset.villageShort);
+    setFormLat(String(preset.lat));
+    setFormLng(String(preset.lng));
+  };
+
+  const handleCaptureFormGps = () => {
+    if (!navigator.geolocation) {
+      onNotify('Browser tidak mendukung GPS otomatis. Silakan pilih Desa Preset atau isi koordinat manual.');
+      return;
+    }
+    setCapturingFormGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setFormLat(pos.coords.latitude.toFixed(6));
+        setFormLng(pos.coords.longitude.toFixed(6));
+        setCapturingFormGps(false);
+        onNotify('Koordinat GPS lokasi proyek berhasil diambil.');
+      },
+      () => {
+        setCapturingFormGps(false);
+        onNotify('Izin lokasi ditolak atau GPS tidak tersedia. Gunakan pilihan Desa Preset Kab. Madiun.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handlePickEditVillage = (villageLabel: string) => {
+    const preset = MADIUN_VILLAGE_PRESETS.find((v) => v.label === villageLabel);
+    if (!preset) return;
+    setEditLocation(preset.villageShort);
+    setEditLat(String(preset.lat));
+    setEditLng(String(preset.lng));
+  };
+
+  const handleCaptureEditGps = () => {
+    if (!navigator.geolocation) {
+      onNotify('Browser tidak mendukung GPS otomatis. Silakan pilih Desa Preset atau isi koordinat manual.');
+      return;
+    }
+    setCapturingEditGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setEditLat(pos.coords.latitude.toFixed(6));
+        setEditLng(pos.coords.longitude.toFixed(6));
+        setCapturingEditGps(false);
+        onNotify('Koordinat GPS berhasil diperbarui.');
+      },
+      () => {
+        setCapturingEditGps(false);
+        onNotify('Gagal mengambil GPS perangkat. Gunakan Desa Preset atau isi koordinat manual.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTitle.trim() || !formPartner.trim() || !formProblem.trim()) return;
@@ -281,6 +352,18 @@ export function ProjectsWorkspace({
       onNotify('Kelompok MOVE wajib beranggotakan 2–5 murid. Mohon isi minimal 1 anggota selain Ketua.');
       return;
     }
+    const parsedLat = formLat.trim() !== '' ? Number(formLat) : null;
+    const parsedLng = formLng.trim() !== '' ? Number(formLng) : null;
+    const hasValidCoords =
+      parsedLat !== null &&
+      parsedLng !== null &&
+      Number.isFinite(parsedLat) &&
+      Number.isFinite(parsedLng) &&
+      parsedLat >= -90 &&
+      parsedLat <= 90 &&
+      parsedLng >= -180 &&
+      parsedLng <= 180;
+
     setSaving(true);
     try {
       const coverMap: Record<string, string> = {
@@ -301,6 +384,8 @@ export function ProjectsWorkspace({
         supervisorName: formSupervisor,
         partnerName: formPartner,
         location: formLocation,
+        latitude: hasValidCoords ? parsedLat : null,
+        longitude: hasValidCoords ? parsedLng : null,
         startDate: formStartDate,
         endDate: formEndDate,
         problemStatement: formProblem,
@@ -316,10 +401,17 @@ export function ProjectsWorkspace({
       setShowCreate(false);
       setFormTitle('');
       setFormPartner('');
+      setFormLocation('');
+      setFormLat('');
+      setFormLng('');
       setFormProblem('');
       setFormSolution('');
       setFormExtraMembers([{ name: '', nis: '', roleInTeam: 'Anggota Teknis' }]);
-      onNotify('Proposal proyek MOVE (2–5 murid + 1 guru pembimbing) berhasil diajukan.');
+      onNotify(
+        hasValidCoords
+          ? 'Proposal proyek MOVE & titik GPS berhasil diajukan. Pin Ungu akan tampil di peta publik setelah diverifikasi guru.'
+          : 'Proposal proyek MOVE (2–5 murid + 1 guru pembimbing) berhasil diajukan.'
+      );
       onSelectProject(newId);
     } finally {
       setSaving(false);
@@ -470,10 +562,28 @@ export function ProjectsWorkspace({
   const handleSaveStatusAndImpact = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProject) return;
+    const parsedLat = editLat.trim() !== '' ? Number(editLat) : null;
+    const parsedLng = editLng.trim() !== '' ? Number(editLng) : null;
+    const hasValidCoords =
+      parsedLat !== null &&
+      parsedLng !== null &&
+      Number.isFinite(parsedLat) &&
+      Number.isFinite(parsedLng) &&
+      parsedLat >= -90 &&
+      parsedLat <= 90 &&
+      parsedLng >= -180 &&
+      parsedLng <= 180;
+    const hadPreviousCoords =
+      typeof selectedProject.latitude === 'number' || typeof selectedProject.longitude === 'number';
+
     setSaving(true);
     try {
       await updateProjectStatusAndImpact(profile, selectedProject.id, {
         status: editStatus,
+        location: editLocation.trim() || selectedProject.location,
+        latitude: hasValidCoords ? parsedLat : null,
+        longitude: hasValidCoords ? parsedLng : null,
+        clearCoordinates: !hasValidCoords && hadPreviousCoords,
         beneficiariesCount: Number(editBeneficiaries) || 0,
         servicesCount: Number(editServices) || 0,
         productsCount: Number(editProducts) || 0,
@@ -483,7 +593,13 @@ export function ProjectsWorkspace({
         isSustainable: editSustainable,
       });
       await onRefresh();
-      onNotify('Status proyek, jumlah murid, & estimasi nilai layanan gratis diperbarui.');
+      const willShowOnPublic =
+        editStatus === ProjectStatus.VERIFIED || editStatus === ProjectStatus.PUBLISHED;
+      onNotify(
+        willShowOnPublic && hasValidCoords
+          ? 'Status proyek, dampak, & titik GPS tersimpan — otomatis tayang di Dashboard Publik & Pin Ungu Peta Google Maps!'
+          : 'Status proyek, lokasi, jumlah murid, & estimasi nilai layanan gratis diperbarui.'
+      );
     } finally {
       setSaving(false);
     }
@@ -546,6 +662,23 @@ export function ProjectsWorkspace({
                     {formatRupiah(selectedProject.estimatedValueIdr || 0)}
                   </strong>
                 </span>
+                {typeof selectedProject.latitude === 'number' &&
+                  typeof selectedProject.longitude === 'number' && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <a
+                        href={`https://maps.google.com/?q=${selectedProject.latitude},${selectedProject.longitude}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[#5B21B6] hover:underline"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span className="font-mono-num">
+                          GPS Peta ({selectedProject.latitude.toFixed(4)}, {selectedProject.longitude.toFixed(4)})
+                        </span>
+                      </a>
+                    </>
+                  )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
                 <div>
@@ -1408,6 +1541,96 @@ export function ProjectsWorkspace({
                     </label>
                   </div>
 
+                  {/* GPS & Google Maps Pin Integration */}
+                  <div className="md:col-span-2 lg:col-span-3 rounded-xl border border-[#DDD6FE] bg-[#FAF8FF] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-[#4C1D95] inline-flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-[#7C3AED]" />
+                          <span>Titik Lokasi Peta Google Maps Publik (Pin Ungu)</span>
+                        </p>
+                        <p className="text-[11px] text-[#57506B] mt-0.5">
+                          Isi koordinat GPS atau pilih Desa Preset Kab. Madiun. Saat status diubah ke{' '}
+                          <strong className="text-[#4C1D95]">Terverifikasi</strong> atau{' '}
+                          <strong className="text-[#4C1D95]">Dipublikasikan</strong>, titik ini langsung muncul sebagai Pin Ungu di peta depan.
+                        </p>
+                      </div>
+                      {canVerify && (
+                        <button
+                          type="button"
+                          onClick={handleCaptureEditGps}
+                          disabled={capturingEditGps}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-[#C4B5FD] hover:border-[#5B21B6] rounded-lg text-xs font-semibold text-[#5B21B6] cursor-pointer disabled:opacity-50"
+                        >
+                          <LocateFixed className="w-3.5 h-3.5" />
+                          <span>{capturingEditGps ? 'Mengambil GPS...' : 'Ambil GPS Saat Ini'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#171326] mb-1">
+                          Preset Desa Kab. Madiun
+                        </label>
+                        <select
+                          disabled={!canVerify}
+                          defaultValue=""
+                          onChange={(e) => handlePickEditVillage(e.target.value)}
+                          className="w-full min-h-[40px] rounded-lg border border-[#DCD6EE] px-2.5 text-xs bg-white disabled:bg-[#F8F7FC]"
+                        >
+                          <option value="">-- Pilih desa cepat --</option>
+                          {MADIUN_VILLAGE_PRESETS.map((v) => (
+                            <option key={v.label} value={v.label}>
+                              {v.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#171326] mb-1">
+                          Nama Lokasi / Desa
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!canVerify}
+                          value={editLocation}
+                          onChange={(e) => setEditLocation(e.target.value)}
+                          placeholder="Desa Uteran, Kec. Geger"
+                          className="w-full min-h-[40px] rounded-lg border border-[#DCD6EE] bg-white px-2.5 text-xs disabled:bg-[#F8F7FC]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#171326] mb-1">
+                          Latitude (Lintang)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          disabled={!canVerify}
+                          value={editLat}
+                          onChange={(e) => setEditLat(e.target.value)}
+                          placeholder="-7.699859"
+                          className="w-full min-h-[40px] rounded-lg border border-[#DCD6EE] bg-white px-2.5 text-xs font-mono-num disabled:bg-[#F8F7FC]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#171326] mb-1">
+                          Longitude (Bujur)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          disabled={!canVerify}
+                          value={editLng}
+                          onChange={(e) => setEditLng(e.target.value)}
+                          placeholder="111.526718"
+                          className="w-full min-h-[40px] rounded-lg border border-[#DCD6EE] bg-white px-2.5 text-xs font-mono-num disabled:bg-[#F8F7FC]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   {canVerify && (
                     <div className="md:col-span-2 lg:col-span-3 pt-2">
                       <button
@@ -1415,7 +1638,7 @@ export function ProjectsWorkspace({
                         disabled={saving}
                         className="min-h-[44px] px-6 py-2.5 bg-[#5B21B6] hover:bg-[#4C1D95] text-white text-sm font-semibold rounded-xl cursor-pointer"
                       >
-                        {saving ? 'Menyimpan...' : 'Simpan Status & Verifikasi Dampak'}
+                        {saving ? 'Menyimpan...' : 'Simpan Status, Dampak & Titik Peta'}
                       </button>
                     </div>
                   )}
@@ -1614,6 +1837,75 @@ export function ProjectsWorkspace({
                 onChange={(e) => setFormEndDate(e.target.value)}
                 className="w-full min-h-[42px] rounded-lg border border-[#DCD6EE] px-3 text-sm"
               />
+            </div>
+          </div>
+
+          {/* Village Preset & GPS Picker for Automatic Google Maps Purple Pin */}
+          <div className="rounded-xl border border-[#DDD6FE] bg-[#FAF8FF] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-[#4C1D95] inline-flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>Titik Peta Google Maps (Pin Ungu Otomatis Setelah Verifikasi)</span>
+                </h3>
+                <p className="text-[11px] text-[#57506B] mt-0.5">
+                  Pilih Desa Preset Kab. Madiun atau ambil GPS saat ini agar proyek otomatis muncul sebagai Pin Ungu di Peta Google Maps depan setelah disetujui &amp; diverifikasi guru.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCaptureFormGps}
+                disabled={capturingFormGps}
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-[#C4B5FD] hover:border-[#5B21B6] rounded-lg text-xs font-semibold text-[#5B21B6] cursor-pointer disabled:opacity-50"
+              >
+                <LocateFixed className="w-3.5 h-3.5" />
+                <span>{capturingFormGps ? 'Mengambil GPS...' : 'Ambil GPS Saat Ini'}</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#171326] mb-1">
+                  Pilih Desa Preset Kab. Madiun
+                </label>
+                <select
+                  defaultValue=""
+                  onChange={(e) => handlePickFormVillage(e.target.value)}
+                  className="w-full min-h-[40px] rounded-lg border border-[#DCD6EE] bg-white px-2.5 text-xs"
+                >
+                  <option value="">-- Pilih desa (isi lokasi &amp; GPS) --</option>
+                  {MADIUN_VILLAGE_PRESETS.map((v) => (
+                    <option key={v.label} value={v.label}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#171326] mb-1">
+                  Latitude (Opsional)
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={formLat}
+                  onChange={(e) => setFormLat(e.target.value)}
+                  placeholder="-7.699859"
+                  className="w-full min-h-[40px] rounded-lg border border-[#DCD6EE] bg-white px-2.5 text-xs font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#171326] mb-1">
+                  Longitude (Opsional)
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={formLng}
+                  onChange={(e) => setFormLng(e.target.value)}
+                  placeholder="111.526718"
+                  className="w-full min-h-[40px] rounded-lg border border-[#DCD6EE] bg-white px-2.5 text-xs font-mono-num"
+                />
+              </div>
             </div>
           </div>
 

@@ -51,6 +51,7 @@ import {
 } from '../types/move';
 import { MoveImage } from './MoveImage';
 import { MoveLocationsMap } from './MoveLocationsMap';
+import { LocationMapPicker } from './LocationMapPicker';
 
 interface PublicPortalProps {
   projects: MoveProject[];
@@ -195,6 +196,8 @@ export function PublicPortal({
     SMKN1_GEGER_DEPARTMENTS[0].serviceCategories[0]
   );
   const [reqLocation, setReqLocation] = useState('');
+  const [reqLat, setReqLat] = useState<number | null>(null);
+  const [reqLng, setReqLng] = useState<number | null>(null);
   const [reqUrgency, setReqUrgency] = useState<'normal' | 'prioritas'>('normal');
   const [reqDescription, setReqDescription] = useState('');
   const [submittingRequest, setSubmittingRequest] = useState(false);
@@ -204,6 +207,9 @@ export function PublicPortal({
     departmentName: string;
     serviceCategory: string;
     partnerName: string;
+    location: string;
+    latitude: number | null;
+    longitude: number | null;
   } | null>(null);
   const [activeNavSection, setActiveNavSection] = useState<string>('beranda');
 
@@ -232,6 +238,8 @@ export function PublicPortal({
         departmentCode: reqDeptCode,
         serviceCategory: reqServiceCategory,
         location: reqLocation.trim(),
+        latitude: reqLat,
+        longitude: reqLng,
         description: reqDescription.trim(),
         urgency: reqUrgency,
       });
@@ -241,11 +249,20 @@ export function PublicPortal({
         departmentName: selectedReqDept.name,
         serviceCategory: reqServiceCategory,
         partnerName: reqPartnerName.trim(),
+        location: reqLocation.trim(),
+        latitude: reqLat,
+        longitude: reqLng,
       });
       setReqPartnerName('');
       setReqLocation('');
+      setReqLat(null);
+      setReqLng(null);
       setReqDescription('');
-      onNotify?.('Pengajuan layanan gratis MOVE berhasil dikirim ke tim SMKN 1 Geger.');
+      onNotify?.(
+        reqLat !== null && reqLng !== null
+          ? 'Pengajuan layanan gratis & titik peta lokasi berhasil dikirim ke tim SMKN 1 Geger.'
+          : 'Pengajuan layanan gratis MOVE berhasil dikirim ke tim SMKN 1 Geger.'
+      );
     } catch (err) {
       console.error('Public service request failed:', err);
       setRequestError(
@@ -424,8 +441,8 @@ export function PublicPortal({
         kendaraan: `${p.departmentCode} · ${p.className}`,
         layanan: p.category || p.projectNumber || 'Layanan Vokasi',
         deskripsi: detailLines || p.proposedSolution,
-        latitude: null,
-        longitude: null,
+        latitude: typeof p.latitude === 'number' && Number.isFinite(p.latitude) ? p.latitude : null,
+        longitude: typeof p.longitude === 'number' && Number.isFinite(p.longitude) ? p.longitude : null,
         fotoUtama: photos[0],
         foto: photos,
         siswa: studentNames,
@@ -466,8 +483,8 @@ export function PublicPortal({
         supervisorName: p.supervisorName || 'Guru Pembimbing SMKN 1 Geger',
         beneficiariesCount: Math.max(1, p.beneficiariesCount || 1),
         estimatedValueIdr,
-        latitude: null,
-        longitude: null,
+        latitude: typeof p.latitude === 'number' && Number.isFinite(p.latitude) ? p.latitude : null,
+        longitude: typeof p.longitude === 'number' && Number.isFinite(p.longitude) ? p.longitude : null,
         storyRef: storyById.get(storyId) || allStories[0],
       };
     });
@@ -1895,9 +1912,34 @@ export function PublicPortal({
                         Geger untuk dijadwalkan bersama guru pembimbing dan tim siswa.
                       </p>
                     </div>
-                    <div className="bg-white border border-[#DFD5F5] rounded-xl p-3.5 text-xs flex items-center justify-between">
-                      <span className="text-[#5D5475]">Kode Referensi Pengajuan</span>
-                      <span className="font-mono-num font-bold text-[#5B21B6]">{submittedTicket.id}</span>
+                    <div className="bg-white border border-[#DFD5F5] rounded-xl p-3.5 text-xs space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#5D5475]">Kode Referensi Pengajuan</span>
+                        <span className="font-mono-num font-bold text-[#5B21B6]">{submittedTicket.id}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F1ECFA]">
+                        <span className="text-[#5D5475]">Lokasi</span>
+                        <span className="font-semibold text-[#1A1033] text-right">{submittedTicket.location}</span>
+                      </div>
+                      {submittedTicket.latitude !== null && submittedTicket.longitude !== null && (
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F1ECFA]">
+                          <span className="inline-flex items-center gap-1 text-[#5B21B6] font-semibold">
+                            <MapPin className="w-3.5 h-3.5" />
+                            <span>Tag Peta Tercatat</span>
+                          </span>
+                          <a
+                            href={`https://www.google.com/maps?q=${submittedTicket.latitude},${submittedTicket.longitude}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-mono-num font-bold text-[#5B21B6] hover:underline"
+                          >
+                            <span>
+                              {submittedTicket.latitude.toFixed(5)}, {submittedTicket.longitude.toFixed(5)}
+                            </span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -2042,6 +2084,25 @@ export function PublicPortal({
                         </select>
                       </div>
                     </div>
+
+                    {/* Interactive Google Map Tag / Pin Picker */}
+                    <LocationMapPicker
+                      latitude={reqLat}
+                      longitude={reqLng}
+                      onChange={(lat, lng) => {
+                        setReqLat(lat);
+                        setReqLng(lng);
+                      }}
+                      onSelectVillage={(villageShort) => {
+                        if (!reqLocation.trim()) {
+                          setReqLocation(villageShort);
+                        }
+                      }}
+                      hubLat={portalConfig.hubLat}
+                      hubLng={portalConfig.hubLng}
+                      hubLabel={portalConfig.hubShortLabel}
+                      pinLabel={reqPartnerName.trim() || 'Titik Lokasi Pelanggan MOVE'}
+                    />
 
                     <div>
                       <label

@@ -11,6 +11,7 @@ import {
   updateDoc,
   where,
   deleteDoc,
+  deleteField,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -754,6 +755,8 @@ export async function createProject(
     supervisorName: string;
     partnerName: string;
     location: string;
+    latitude?: number | null;
+    longitude?: number | null;
     startDate: string;
     endDate: string;
     problemStatement: string;
@@ -776,9 +779,18 @@ export async function createProject(
     Math.min(5, input.studentsCount || Math.max(2, 1 + validExtraMembers.length))
   );
   const estimatedValueIdr = Math.max(0, Math.min(1000000000, Math.round(input.estimatedValueIdr || 0)));
+  const hasValidCoords =
+    typeof input.latitude === 'number' &&
+    Number.isFinite(input.latitude) &&
+    input.latitude >= -90 &&
+    input.latitude <= 90 &&
+    typeof input.longitude === 'number' &&
+    Number.isFinite(input.longitude) &&
+    input.longitude >= -180 &&
+    input.longitude <= 180;
 
   try {
-    await setDoc(doc(db, 'projects', id), {
+    const projectPayload: Record<string, unknown> = {
       projectNumber,
       title: input.title.trim().slice(0, 180),
       category: input.category.trim().slice(0, 80),
@@ -816,7 +828,12 @@ export async function createProject(
       createdBy: actor.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (hasValidCoords && input.latitude != null && input.longitude != null) {
+      projectPayload.latitude = Number(input.latitude.toFixed(6));
+      projectPayload.longitude = Number(input.longitude.toFixed(6));
+    }
+    await setDoc(doc(db, 'projects', id), projectPayload);
     await setDoc(doc(db, 'projects', id, 'members', slugId('mem')), {
       projectId: id,
       uid: actor.uid,
@@ -853,6 +870,10 @@ export async function updateProjectStatusAndImpact(
   projectId: string,
   updates: {
     status: ProjectStatus;
+    location?: string;
+    latitude?: number | null;
+    longitude?: number | null;
+    clearCoordinates?: boolean;
     beneficiariesCount?: number;
     servicesCount?: number;
     productsCount?: number;
@@ -868,6 +889,25 @@ export async function updateProjectStatusAndImpact(
       status: updates.status,
       updatedAt: serverTimestamp(),
     };
+    if (typeof updates.location === 'string' && updates.location.trim().length > 0) {
+      payload.location = updates.location.trim().slice(0, 180);
+    }
+    const hasValidCoords =
+      typeof updates.latitude === 'number' &&
+      Number.isFinite(updates.latitude) &&
+      updates.latitude >= -90 &&
+      updates.latitude <= 90 &&
+      typeof updates.longitude === 'number' &&
+      Number.isFinite(updates.longitude) &&
+      updates.longitude >= -180 &&
+      updates.longitude <= 180;
+    if (hasValidCoords && updates.latitude != null && updates.longitude != null) {
+      payload.latitude = Number(updates.latitude.toFixed(6));
+      payload.longitude = Number(updates.longitude.toFixed(6));
+    } else if (updates.clearCoordinates) {
+      payload.latitude = deleteField();
+      payload.longitude = deleteField();
+    }
     if (typeof updates.beneficiariesCount === 'number') payload.beneficiariesCount = updates.beneficiariesCount;
     if (typeof updates.servicesCount === 'number') payload.servicesCount = updates.servicesCount;
     if (typeof updates.productsCount === 'number') payload.productsCount = updates.productsCount;
@@ -1165,13 +1205,24 @@ export async function createCommunityRequest(
     departmentCode: string;
     serviceCategory: string;
     location: string;
+    latitude?: number | null;
+    longitude?: number | null;
     description: string;
     urgency: 'normal' | 'prioritas';
   }
 ): Promise<string> {
   const id = slugId('req');
+  const hasValidCoords =
+    typeof input.latitude === 'number' &&
+    Number.isFinite(input.latitude) &&
+    input.latitude >= -90 &&
+    input.latitude <= 90 &&
+    typeof input.longitude === 'number' &&
+    Number.isFinite(input.longitude) &&
+    input.longitude >= -180 &&
+    input.longitude <= 180;
   try {
-    await setDoc(doc(db, 'community_requests', id), {
+    const payload: Record<string, unknown> = {
       requesterUid: actor.uid,
       partnerName: input.partnerName.trim().slice(0, 140),
       organizationType: input.organizationType.trim().slice(0, 80),
@@ -1185,7 +1236,12 @@ export async function createCommunityRequest(
       testimonial: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (hasValidCoords && input.latitude != null && input.longitude != null) {
+      payload.latitude = Number(input.latitude.toFixed(6));
+      payload.longitude = Number(input.longitude.toFixed(6));
+    }
+    await setDoc(doc(db, 'community_requests', id), payload);
     await logAudit(actor, 'CREATE_PARTNER_REQUEST', 'community_requests', id, `Pengajuan mitra: ${input.partnerName}`);
     return id;
   } catch (err) {
@@ -1201,6 +1257,8 @@ export async function createPublicCommunityRequest(
     departmentCode: string;
     serviceCategory: string;
     location: string;
+    latitude?: number | null;
+    longitude?: number | null;
     description: string;
     urgency: 'normal' | 'prioritas';
   }
@@ -1209,8 +1267,17 @@ export async function createPublicCommunityRequest(
     return createCommunityRequest(actor, input);
   }
   const id = slugId('pubreq');
+  const hasValidCoords =
+    typeof input.latitude === 'number' &&
+    Number.isFinite(input.latitude) &&
+    input.latitude >= -90 &&
+    input.latitude <= 90 &&
+    typeof input.longitude === 'number' &&
+    Number.isFinite(input.longitude) &&
+    input.longitude >= -180 &&
+    input.longitude <= 180;
   try {
-    await setDoc(doc(db, 'community_requests', id), {
+    const payload: Record<string, unknown> = {
       requesterUid: 'public_guest',
       partnerName: input.partnerName.trim().slice(0, 140),
       organizationType: input.organizationType.trim().slice(0, 80),
@@ -1224,7 +1291,12 @@ export async function createPublicCommunityRequest(
       testimonial: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (hasValidCoords && input.latitude != null && input.longitude != null) {
+      payload.latitude = Number(input.latitude.toFixed(6));
+      payload.longitude = Number(input.longitude.toFixed(6));
+    }
+    await setDoc(doc(db, 'community_requests', id), payload);
     return id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `community_requests/${id}`);

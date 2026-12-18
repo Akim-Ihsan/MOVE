@@ -92,6 +92,8 @@ export interface MoveProject {
   supervisorName: string;
   partnerName: string;
   location: string;
+  latitude?: number | null;
+  longitude?: number | null;
   startDate: string;
   endDate: string;
   problemStatement: string;
@@ -207,6 +209,8 @@ export interface CommunityRequest {
   departmentCode: string;
   serviceCategory: string;
   location: string;
+  latitude?: number | null;
+  longitude?: number | null;
   description: string;
   urgency: 'normal' | 'prioritas';
   status: 'pending' | 'reviewed' | 'matched' | 'completed' | 'declined';
